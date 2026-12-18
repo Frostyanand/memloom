@@ -176,3 +176,9 @@ def test_views_and_backup(http):
     b = http.req("POST", "/v1/admin/backup", who="ui").json()["path"]
     import os
     assert os.path.exists(b)
+
+
+def test_openapi_requires_auth(http):
+    assert http.client.get("/openapi.json").status_code == 401
+    spec = http.req("GET", "/openapi.json").json()
+    assert "/v1/events" in spec["paths"] and "/v1/context" in spec["paths"]

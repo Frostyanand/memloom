@@ -30,9 +30,11 @@ def record_artifacts(conn, *, stream_id, task_id, event_id, ts, tool, args, meta
     for path, action, rename_to in ex.extract_artifacts(tool, args, meta, content):
         if action == "created?":
             col, val = _scope_where(task_id, stream_id)
-            prior = conn.execute(f"SELECT 1 FROM artifact WHERE {col} AND path=? AND action IN "
-                                 "('created','modified','read','renamed') LIMIT 1", (val, path)).fetchone()
-            action = "modified" if prior else "created"
+            # existence = latest event touching this path: deleted / renamed-away => gone; renamed-to => exists
+            last = conn.execute(f"SELECT path, action FROM artifact WHERE {col} AND (path=? OR rename_to=?) "
+                                "ORDER BY ts DESC, rowid DESC LIMIT 1", (val, path, path)).fetchone()
+            exists = last is not None and not (last["path"] == path and last["action"] in ("deleted", "renamed"))
+            action = "modified" if exists else "created"
         conn.execute("INSERT INTO artifact(artifact_id, task_id, stream_id, path, action, rename_to, git_head, "
                      "event_id, ts) VALUES (?,?,?,?,?,?,?,?,?)",
                      (ids.new_id("ar"), task_id, stream_id, path, action, rename_to, meta.get("git_head"), event_id, ts))

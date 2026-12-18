@@ -166,3 +166,36 @@ def test_crash_recovery_reindexes_orphan_raw_lines(stack):
     # the stream continues cleanly after repair: new event gets seq 3 ... (last_seq was advanced by the index stage)
     r = stack.ev(s, "user", "after")
     assert r["seq"] == 3
+
+
+def test_reopening_closed_stream_by_external_ref_resumes_it(stack):
+    a = stack.open(external_ref="opencode:sess-resume")["stream_id"]
+    stack.ev(a, "user", "first part")
+    stack.ingest.close_stream(stack.dev, a, "closed")
+    b = stack.open(external_ref="opencode:sess-resume")
+    assert b["stream_id"] == a and b.get("existing")
+    r = stack.ev(a, "user", "second part after resume")
+    assert r["status"] == "stored" and r["seq"] == 2
+    assert stack.db.query_one("select status, closed_at from stream where stream_id=?", (a,))["closed_at"] is None
+
+
+def test_published_events_always_carry_namespace(stack):
+    seen = []
+    stack.ingest.on_event = seen.append
+    s = stack.open(ns="dev/pub")["stream_id"]
+    stack.ev(s, "user", "hello")
+    stack.ingest.close_stream(stack.dev, s)
+    assert seen and all(e.get("namespace") == "dev/pub" for e in seen), seen
+
+
+def test_scope_predicate_hides_other_namespaces():
+    from memfab import auth
+    from memfab.events import scope_predicate
+
+    dev = auth.Client("d", ["dev/*"], [])
+    admin = auth.Client("a", ["*"], [], can_admin=True)
+    ev = {"type": "event", "namespace": "ops/x"}
+    assert not scope_predicate(dev)(ev) and scope_predicate(admin)(ev)
+    assert scope_predicate(dev)({"type": "event", "namespace": "dev/a"})
+    assert not scope_predicate(dev)({"type": "event"})          # no namespace => admin only
+    assert scope_predicate(admin)({"type": "event"})

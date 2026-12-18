@@ -113,6 +113,10 @@ class MemoryService:
             raise scope_denied("task namespace not accessible", namespace=row["namespace"])
         return row
 
+    def _task_ns(self, task_id: str) -> str | None:
+        r = self.db.query_one("SELECT namespace FROM task WHERE task_id=?", (task_id,))
+        return r["namespace"] if r else None
+
     def get_task(self, client: Client, task_id: str) -> dict:
         self._task_row(client, task_id)
         return taskled.get_task(self.db.read(), task_id)
@@ -128,7 +132,7 @@ class MemoryService:
             raise invalid("ops must be a non-empty list")
         tier = "S0" if (body.get("origin") == "user" and client.user_facing) else "S2"
         self.db.write(lambda c: taskled.apply_ops(c, task_id, ops, actor=client.client_id, trust=tier))
-        self.bus.publish({"type": "task_updated", "task_id": task_id})
+        self.bus.publish({"type": "task_updated", "task_id": task_id, "namespace": self._task_ns(task_id)})
         return taskled.get_task(self.db.read(), task_id)
 
     def checkpoint(self, client: Client, task_id: str, body: dict) -> dict:
@@ -217,7 +221,7 @@ class MemoryService:
         self.db.write(lambda c: routled.finish_run(c, routine_id, stream_id, body.get("status") or "ok",
                                                    body.get("cursor") or {}, body.get("carry_over") or []))
         self.ingest.close_stream(client, stream_id, "closed")
-        self.bus.publish({"type": "routine_finished", "routine_id": routine_id})
+        self.bus.publish({"type": "routine_finished", "routine_id": routine_id, "namespace": ns})
         return {"ok": True}
 
     # ------------------------------------------------------------------ context & recall

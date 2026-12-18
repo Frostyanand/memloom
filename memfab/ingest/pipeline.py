@@ -56,8 +56,9 @@ class IngestService:
         if ext:
             row = conn.execute("SELECT * FROM stream WHERE module=? AND external_ref=?", (client.client_id, ext)).fetchone()
             if row is not None:
-                if row["status"] == "open" or True:
-                    return {"stream_id": row["stream_id"], "task_id": row["task_id"], "existing": True}
+                if row["status"] != "open":  # the session resumed: reopen the same stream (unique external_ref)
+                    conn.execute("UPDATE stream SET status='open', closed_at=NULL WHERE stream_id=?", (row["stream_id"],))
+                return {"stream_id": row["stream_id"], "task_id": row["task_id"], "existing": True}
         now = timeutil.now_iso()
         stream_id = ids.new_id("st")
         task_id = req.get("task_id")
@@ -91,10 +92,10 @@ class IngestService:
                 conn.execute("UPDATE stream SET status=?, closed_at=? WHERE stream_id=?",
                              (status, timeutil.now_iso(), stream_id))
                 self._observer_check(conn, stream_id, trigger="close")
-            return {"ok": True, "stream_id": stream_id, "status": status}
+            return {"ok": True, "stream_id": stream_id, "status": status, "namespace": st["namespace"]}
 
         r = self.db.write(_w)
-        self.on_event({"type": "stream_closed", "stream_id": stream_id})
+        self.on_event({"type": "stream_closed", "stream_id": stream_id, "namespace": r.pop("namespace")})
         return r
 
     def get_stream(self, client: Client, stream_id: str) -> dict:
@@ -142,9 +143,16 @@ class IngestService:
             return out
 
         results = self.db.write(_w)
+        ns_cache: dict[str, str | None] = {}
         for ev, r in zip(events, results):
             if r.get("status") == "stored":
-                self.on_event({"type": "event", "event_id": r["event_id"], "stream_id": ev.get("stream_id")})
+                sid = ev.get("stream_id")
+                if sid not in ns_cache:
+                    row = self.db.query_one("SELECT namespace FROM stream WHERE stream_id=?", (sid,)) if sid else None
+                    ns_cache[sid] = row["namespace"] if row else None
+                if ns_cache[sid]:
+                    self.on_event({"type": "event", "event_id": r["event_id"], "stream_id": sid,
+                                   "namespace": ns_cache[sid]})
         return {"results": results}
 
     def flush_deltas(self) -> int:

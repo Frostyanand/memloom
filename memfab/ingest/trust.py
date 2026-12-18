@@ -56,7 +56,8 @@ def tier_for(role: str, kind: str, meta: dict | None, *, client_id: str = "", us
             return "S1"
         if tool.startswith("mcp__") or "." in tool:
             return "S3"  # third-party MCP tool
-        log.warning("unknown tool %r -> S2", tool)
+        if tool:
+            log.warning("unknown tool %r -> S2", tool)
         return "S2"
 
     if role in ("status", "system"):

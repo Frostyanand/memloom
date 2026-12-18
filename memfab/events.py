@@ -40,3 +40,14 @@ class EventBus:
             q.put_nowait(ev)
         except asyncio.QueueFull:
             pass
+
+
+def scope_predicate(client):
+    """SSE visibility: an event is delivered only if it names a namespace the client may read (admin: all)."""
+    def allowed(ev: dict) -> bool:
+        ns = ev.get("namespace")
+        if ns is None:
+            return bool(client.can_admin)
+        return client.can_read(ns)
+
+    return allowed

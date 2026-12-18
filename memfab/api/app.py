@@ -14,9 +14,10 @@ from memfab import ids
 from memfab.api import schemas as S
 from memfab.auth import Client, ScopeDenied
 from memfab.errors import ApiError, scope_denied, unauthorized
+from memfab.events import scope_predicate
 from memfab.service import MemoryService, __version__, create_service
 
-LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 
 
 def create_app(service: MemoryService | None = None, *, workspace: str | None = None) -> FastAPI:
@@ -41,7 +42,8 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
                 tap_task.cancel()
             svc.close()
 
-    app = FastAPI(title="Jarvis Memory Fabric", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="Jarvis Memory Fabric", version=__version__, lifespan=lifespan, openapi_url=None,
+                  docs_url=None, redoc_url=None)
     app.state.shutdown_cb = None
 
     @app.middleware("http")
@@ -90,6 +92,10 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
     @app.get("/health")
     def health(request: Request):
         return svc_of(request).health()
+
+    @app.get("/openapi.json")
+    def openapi(request: Request, c: Client = Depends(current)):
+        return request.app.openapi()
 
     # ---------------------------------------------------------------- streams & events
     @app.post("/v1/streams")
@@ -182,11 +188,7 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         svc = svc_of(request)
         wanted = [s for s in (scopes or "").split(",") if s]
 
-        def allowed(ev: dict) -> bool:
-            ns = ev.get("namespace")
-            if ns is None:
-                return c.can_admin or True
-            return c.can_read(ns)
+        allowed = scope_predicate(c)
 
         q, entry = svc.bus.subscribe(allowed)
 

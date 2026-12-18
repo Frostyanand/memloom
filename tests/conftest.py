@@ -88,7 +88,7 @@ class Http:
         cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush"})
         self.svc = MemoryService(p, cfg)
         self.app = create_app(self.svc)
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, base_url="http://127.0.0.1")
         self.client.__enter__()
         self.tokens = dict(self.svc.first_run_tokens)
 
