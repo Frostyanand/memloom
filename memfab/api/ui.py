@@ -14,7 +14,6 @@ from memfab import timeutil
 from memfab.auth import Client
 from memfab.errors import ApiError, unauthorized
 from memfab.ledgers import tasks as taskled
-from memfab.store import memory as M
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 CODE_TTL = 60

@@ -47,7 +47,7 @@ class Core(_S):
 
 
 class Cloud(_S):
-    router_url: str = "http://127.0.0.1:11437"
+    router_url: str = "auto"
     slug: str = "memory_extract"
     fallback_slug: str = "chat"
     enabled: bool = True
@@ -104,6 +104,7 @@ class Worker(_S):
     cpu_resume_pct: float = 60.0
     cpu_resume_sec: float = 60.0
     lease_idle_release_sec: int = 120
+    lease_refused_backoff_sec: int = 30
 
 
 class Retrieval(_S):

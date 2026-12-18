@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import re
-from functools import lru_cache
 from pathlib import Path
 
 _WORD = re.compile(r"\w+|[^\w\s]", re.UNICODE)

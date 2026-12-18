@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from pathlib import Path
 
 from memfab import config as cfgmod, paths as pathsmod
 from memfab.sched.core_client import CoreClient, LocalRuntime

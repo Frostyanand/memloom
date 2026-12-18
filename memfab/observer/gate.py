@@ -4,7 +4,6 @@ Steps 9-10 (cosine based) and 20 (embedding) are completed by `embed.pipeline` a
 """
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -14,7 +13,7 @@ from memfab import timeutil
 from memfab.errors import ApiError
 from memfab.ledgers import tasks as taskled
 from memfab.observer import schema as sch
-from memfab.store import memory as M, retention, tags as tagstore
+from memfab.store import memory as M, tags as tagstore
 
 S0_REQUIRED = {"constraint", "preference", "user_priority", "correction", "boundary"}
 BRIDGE_SUBTYPES = {"life_event", "user_state", "commitment", "relationship", "preference", "user_fact", "goal",

@@ -2,7 +2,7 @@
 
 A standalone memory service. Any module or agent connects over local HTTP (`127.0.0.1:11442`) or MCP (stdio) to log events and get back task/file/command/error state and token-budgeted context packets. It runs with or without the Jarvis Core.
 
-Status: Phases 0-3 of `docs/IMPLEMENTATION_PLAN.md` (lossless capture, deterministic ledgers, Observer pipeline with a validation gate, memory items, hybrid recall, explicit memory operations, read-only UI, evaluation harness, GPU/cloud gears with pre-emption, egress guard and the nightly upgrade pass). Phases 4-7 are not built yet. See `docs/IMPLEMENTATION_LOG.md` and `docs/VERIFICATION_LOG.md` (what was measured and what could not be).
+Status: Phases 0-3 of `docs/IMPLEMENTATION_PLAN.md` (lossless capture, deterministic ledgers, Observer pipeline with a validation gate, memory items, hybrid recall, explicit memory operations, read-only UI, evaluation harness, GPU/cloud gears with pre-emption, egress guard and the nightly upgrade pass). Phases 4-7 are not built yet. Everything above was also run against the real Core, Ollama, GPU and cloud-router (`tests/live/`, opt-in with `MEMFAB_LIVE=1`); the real-model extraction numbers are still missing because the app holds the 6 GB GPU and no small observer model is installed. See `docs/IMPLEMENTATION_LOG.md` and `docs/VERIFICATION_LOG.md` (what was measured and what could not be).
 
 ## Run
 
@@ -23,6 +23,7 @@ Inside the Jarvis fabric (a `core/` folder two levels up) it uses `core/toolchai
 * HTTP: `docs/API.md` (generated), bearer token per client from `workspace/keys/`.
 * Python: `clients/python/memfab_client` (stdlib only, non-blocking `log`, spools while the API is down).
 * C#: `clients/csharp/MemFabClient.cs` (single file, .NET 4 csc).
+* TypeScript: `clients/typescript/memfab-client.ts` (Node 18+, `fetch` only; runs on Node 22 with `--experimental-strip-types`).
 * MCP: `MCP_SERVER.bat`.
 * Claude Code: `clients/python/hooks/claude_code_hook.py` (+ `settings.example.json`) logs a session and writes `MEMORY_CONTEXT.md` on start.
 * Onboarding a module: `docs/MODULE_ONBOARDING.md`.

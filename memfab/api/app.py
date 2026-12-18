@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import json
 import time
 from contextlib import asynccontextmanager
@@ -259,9 +260,14 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
     @app.get("/v1/subscribe")
     async def subscribe(request: Request, scopes: str | None = None, c: Client = Depends(current)):
         svc = svc_of(request)
-        wanted = [s for s in (scopes or "").split(",") if s]
+        wanted = [s.strip() for s in (scopes or "").split(",") if s.strip()]
+        base = scope_predicate(c)
 
-        allowed = scope_predicate(c)
+        def allowed(ev: dict) -> bool:                      # ?scopes=dev/*,ops/x narrows what the caller may already read
+            if not base(ev):
+                return False
+            ns = ev.get("namespace")
+            return not wanted or ns is None or any(fnmatch.fnmatchcase(ns, w) for w in wanted)
 
         q, entry = svc.bus.subscribe(allowed)
 

@@ -208,6 +208,38 @@ def suite_ku(lab: Lab, world: mg.World) -> dict:
             "notes": ["history accuracy is gated from Phase 4 (>= 0.90); tracked here"]}
 
 
+def suite_tmp(lab: Lab, world: mg.World, *, n: int = 60) -> dict:
+    """Temporal questions (plan 25.4 TMP, tracked, target >= 0.85): the same decision asked about by the DAY it was made,
+    as an ISO date and as "N days ago" from a later 'today'. Hit = the gold item is in the top 3 and nothing outside
+    the named day is returned (a named day is a hard filter)."""
+    from datetime import timedelta
+    rnd = random.Random(1234)
+    superseded = {g.supersedes_gid for g in world.gold.values() if g.supersedes_gid}
+    cands = [g for g in world.gold.values() if g.subtype == "decision" and g.gid in lab.gid2mem and g.gid not in superseded
+             and not g.dup_of]
+    rnd.shuffle(cands)
+    iso, ago, leaks, wrong = [], [], 0, []
+    for g in cands[:n]:
+        day = timeutil.parse_iso(BASE_DAY) + timedelta(days=g.day)
+        gold = lab.gid2mem[g.gid]
+        q = f"what did we decide for the {g.purpose} in the {g.project} project on {day.date().isoformat()}"
+        ranked = lab.ask(q)
+        iso.append(float(gold in ranked[:3]))
+        got = [lab.svc.db.query_one("SELECT recorded_at r FROM memory WHERE mem_id=?", (m,)) for m in ranked]
+        leaks += sum(1 for r in got if r and r["r"][:10] != day.date().isoformat())
+        other = (day - timedelta(days=rnd.choice([1, 2, 3]))).date().isoformat()          # control: the WRONG day
+        wrong.append(float(gold in lab.ask(q.replace(day.date().isoformat(), other))))
+        gap = rnd.choice([2, 3, 5, 9])
+        lab.at_day(g.day + gap)
+        ranked = lab.ask(f"what did we decide for the {g.purpose} in the {g.project} project {gap} days ago")
+        ago.append(float(gold in ranked[:3]))
+    lab.at_day(max(s.day for s in world.sessions) + 1)
+    return {"metrics": {"n": len(iso), "iso_date_acc": _mean(iso), "days_ago_acc": _mean(ago),
+                        "accuracy": _mean(iso + ago), "outside_window_returned": leaks,
+                        "gold_returned_for_wrong_day": _mean(wrong)},
+            "notes": ["tracked (target >= 0.85); templated questions, see VERIFICATION_LOG"]}
+
+
 def suite_abs(lab: Lab, world: mg.World) -> dict:
     res, leaked = [], []
     for q in world.questions:
@@ -528,7 +560,7 @@ def oracle_llm(world: mg.World) -> Callable[[dict], dict]:
 
 
 # ------------------------------------------------------------------------------------------------ orchestration
-ALL = ["QA", "KU", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT"]
+ALL = ["QA", "KU", "TMP", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT"]
 NEEDS_MODEL = {"EXT": "needs a real Observer model: run `memfab eval run EXT --model <tag>` once one is installed"}
 
 
@@ -546,7 +578,7 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
 
     try:
         main_lab = None
-        if any(s in suites for s in ("QA", "KU", "ABS", "DEDUP", "VERB", "ACL")):
+        if any(s in suites for s in ("QA", "KU", "TMP", "ABS", "DEDUP", "VERB", "ACL")):
             main_lab = lab_for("main")
             st = main_lab.load_gold(world)
             main_lab.at_day(max(s.day for s in world.sessions) + 1)
@@ -563,6 +595,8 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
                 r["controls"]["margin"] = round(r["metrics"]["recall@10"] - max(v for k, v in r["controls"].items()), 4)
             elif s == "KU":
                 r = suite_ku(main_lab, world)
+            elif s == "TMP":
+                r = suite_tmp(main_lab, world)
             elif s == "ABS":
                 r = suite_abs(main_lab, world)
             elif s == "DEDUP":

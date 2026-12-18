@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from pathlib import Path
 
 from memfab import timeutil
@@ -229,6 +228,32 @@ def tap_main(args) -> int:
     from memfab import paths as pathsmod
 
     p = pathsmod.resolve(workspace_override=getattr(args, "workspace", None))
-    jobs = (p.fabric_root / "workspaces" / "cli-bridge" / "jobs") if p.fabric_root else None
-    print(json.dumps({"jobs_dir": str(jobs) if jobs else None, "exists": bool(jobs and jobs.is_dir())}))
+    jobs = Path(args.jobs_dir) if getattr(args, "jobs_dir", None) else (
+        (p.fabric_root / "workspaces" / "cli-bridge" / "jobs") if p.fabric_root else None)
+    info = {"jobs_dir": str(jobs) if jobs else None, "exists": bool(jobs and jobs.is_dir()),
+            "job_folders": len([x for x in jobs.iterdir() if x.is_dir()]) if jobs and jobs.is_dir() else 0}
+    if args.action == "status":
+        print(json.dumps(info))
+        return 0
+    # `once`: ingest what is on disk now. The running API already tails this folder itself, so a second writer is refused.
+    from memfab import config as cfgmod
+    from memfab.doctor import api_healthy
+
+    p.ensure_workspace()
+    cfg = cfgmod.load_config(p.workspace)
+    if api_healthy(cfg):
+        info["note"] = "the memory API is running and tails this folder itself; nothing to do"
+        print(json.dumps(info))
+        return 0
+    if jobs is None or not jobs.is_dir():
+        print(json.dumps({**info, "error": "no jobs folder"}))
+        return 1
+    from memfab.service import MemoryService
+
+    svc = MemoryService(p, cfg)
+    try:
+        n = CliBridgeTap(svc, jobs).scan_once()
+    finally:
+        svc.close()
+    print(json.dumps({**info, "ingested_events": n}))
     return 0

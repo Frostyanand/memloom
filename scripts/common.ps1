@@ -25,6 +25,7 @@ $env:MEMFAB_WORKSPACE = $script:Workspace
 New-Item -ItemType Directory -Force -Path $script:Workspace, (Join-Path $script:Workspace 'logs'), (Join-Path $script:ModuleDir 'logs') | Out-Null
 
 function Invoke-Memfab { param([string[]]$Args2) & $script:Uv run --no-sync --project $script:ModuleDir memfab @Args2; return $LASTEXITCODE }
+[System.Net.WebRequest]::DefaultWebProxy = $null   # Windows PowerShell 5.1 spends ~2 s per local call on proxy auto-detection
 function Get-Health { try { Invoke-RestMethod -Uri 'http://127.0.0.1:11442/health' -TimeoutSec 2 } catch { $null } }
 
 if ($RunTests) {

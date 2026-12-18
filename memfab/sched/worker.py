@@ -14,10 +14,10 @@ from typing import Callable
 import httpx
 
 from memfab.sched.cloud import CloudClient
-from memfab.sched.core_client import BusyWithP0, CoreError, CoreUnavailable, InsufficientRam
+from memfab.sched.core_client import BusyWithP0, CoreError, InsufficientRam
 from memfab.sched.egress import EgressDenied
 from memfab.sched.idle import OWN_MODULE
-from memfab.sched.llm import LlmBadOutput, LlmError, LlmTimeout, OllamaClient
+from memfab.sched.llm import LlmError, LlmTimeout, OllamaClient
 
 log = logging.getLogger("memfab.worker")
 
@@ -133,15 +133,28 @@ class Worker:
         self.lease_gear: int | None = None
         self.llm: OllamaClient | None = None
         self.cloud: CloudClient | None = None
-        self.cloud_factory = cloud_factory or (lambda guard: CloudClient(cfg.cloud.router_url, cfg.cloud.slug,
+        self.cloud_factory = cloud_factory or (lambda guard: CloudClient(self._router_url(), cfg.cloud.slug,
                                                                          cfg.cloud.fallback_slug, guard))
         self._last_stop_poll = 0.0
+        self._lease_backoff_until = 0.0
         self.last_hb = 0.0
         self.last_work = now()
         self.threads = auto_threads(cfg)
         self._cancel = threading.Event()
         self.stats = {"done": 0, "failed": 0, "preempted": 0, "gear2_fallbacks": 0, "egress_denied": 0,
                       "last_release_sec": None}
+
+    def _router_url(self) -> str:
+        from memfab import paths as pathsmod
+        from memfab.sched.cloud import resolve_router_url
+
+        u = self.cfg.cloud.router_url
+        if u and u != "auto":
+            return u
+        try:
+            return resolve_router_url(u, pathsmod.resolve().fabric_root)
+        except Exception:  # noqa: BLE001
+            return resolve_router_url(u, None)
 
     # ------------------------------------------------------------------ lease management
     def own_pids(self) -> list[int]:
@@ -162,7 +175,8 @@ class Worker:
         if gear == 2:
             self.lease = self.runtime.acquire(c.models.observer_gear2, priority=c.core.lease_priority_gear2,
                                               num_ctx=c.models.gear2_num_ctx, cpu_only=False,
-                                              ram_est_mb=2000, vram_est_mb=c.gear2.model_vram_mb,
+                                              ram_est_mb=1000, vram_est_mb=c.gear2.model_vram_mb, preload=True,
+                                              full_gpu_only=c.gear2.require_full_gpu,
                                               ttl_sec=max(60, c.core.heartbeat_sec * 6))
         else:
             self.lease = self.runtime.acquire(c.models.observer_gear1, priority=c.core.lease_priority_gear1,
@@ -176,7 +190,13 @@ class Worker:
         """Plan 15.4: DeltaNet models degrade badly when split, so Gear 2 needs the model 100 % on the GPU."""
         if not self.cfg.gear2.require_full_gpu:
             return True
-        pct = (self.lease or {}).get("gpu_pct")
+        lease = self.lease or {}
+        pct = lease.get("gpu_pct")
+        if pct is None and isinstance(lease.get("preload"), dict):
+            pre = lease["preload"]
+            if pre.get("ok") is False:
+                return False
+            pct = pre.get("gpu_pct")
         if pct is not None:
             return float(pct) >= 100.0
         model = self.cfg.models.observer_gear2
@@ -224,6 +244,8 @@ class Worker:
     def run_once(self) -> Outcome:
         if self.monitor is not None and self.monitor.update():
             return Outcome("backoff")
+        if self.now() < self._lease_backoff_until:
+            return Outcome("idle", "backing off after a refused lease")
         try:
             r = self.api.get("/internal/v1/jobs/next", gears=",".join(map(str, self.gears)))
         except httpx.HTTPError as e:
@@ -258,6 +280,8 @@ class Worker:
             if gear == 2:
                 self._gear2_unavailable(f"insufficient resources: {e}", 600)
                 self.stats["gear2_fallbacks"] += 1
+            else:                                   # RAM is short (real laptop: 1-3 GB free): do not hammer Core
+                self._lease_backoff_until = self.now() + self.cfg.worker.lease_refused_backoff_sec
             self.api.post(f"/internal/v1/jobs/{job['job_id']}/fail", {"kind": "preempted", "gear": gear,
                                                                        "error": f"no lease: {e}"})
             return Outcome("idle", f"no lease: {e}")

@@ -42,7 +42,7 @@ class Server:
                 c.request("GET", "/health")
                 if c.getresponse().status == 200:
                     return
-            except OSError:
+            except (OSError, http.client.HTTPException):   # incl. a TCP self-connect echoing our own request line
                 pass
             time.sleep(0.1)
         raise RuntimeError("server did not start")

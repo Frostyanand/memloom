@@ -138,3 +138,68 @@ Rulings:
   the owner runs the module (`memfab audit gear2 --hours 48`).
 * Sleep consolidation jobs, `summary_session`, `eval_probe`, `embed_backfill` job kinds: Phase 4. `prepare` still only
   handles `observe` and `upgrade`.
+
+---
+
+# Real-stack hardening (between Phase 3 and Phase 4)
+
+Everything Phase 3 had only exercised against fakes was run against the owner's real Core (:11440), real Ollama workers,
+the real RTX 4050 (6 GB) and the real cloud-router. The fakes were wrong in five places; each is fixed and covered by a
+regression test (the fakes now mimic the real shapes).
+
+## Rulings (what the real stack taught)
+* **Per-call Core timeouts.** Real `/v1/services` takes about 5.4 s and an `acquire` with `preload` tens of seconds; the old
+  4 s default left an orphaned lease. hardware 15 s, services 30 s, acquire 240 s, release 60 s.
+* **Snapshot caching in the scheduler.** hardware is cached 10 s, services 20 s, and services is only asked when leases,
+  VRAM and the user-idle check already pass. `gear2_recheck` always reads fresh. Cost if wrong: a signal that flips inside
+  the cache window is seen up to 20 s late on the *opening* decision only; the pre-start recheck and the 0.5 s in-job
+  polling of `/v1/leases` (2 ms) are never cached.
+* **Own-lease detection.** Real Core reports `actual_vram_mb = 0` until its next accounting pass, so Gear 2 counted its
+  own lease as "other VRAM use" and stopped itself. A lease now counts as holding VRAM when
+  `actual_vram_mb > 0` or (`execution_mode` is not `cpu_ram` and `vram_est_mb > 0`).
+* **Router URL is `auto`.** The real router listens on :11438 (port file `modules/cloud-router/logs/cloud_router.port`),
+  not the documented :11437. `cloud.router_url = "auto"` reads the port file, falling back to 11437.
+* **404 slug memo.** The router has no `memory_extract` slug; the client used to send two requests per call. A 404 slug is
+  remembered for 10 minutes (the `chat` fallback is never memoised).
+* **Gear-2 lease asks for `ram_est_mb = 1000`, `preload`, and (when `gear2.require_full_gpu`) `allow_gpu_cpu_offload =
+  false`.** A refused CPU lease (`InsufficientRam`) backs the worker off for `worker.lease_refused_backoff_sec` (30 s).
+* **GPU lease idle release is 30 s** (`gear2.gpu_idle_release_sec`); the GPU is never kept warm.
+* **`START.bat` returns in about 10 s, not 36 s.** `Start-Process` let the daemon inherit the script's output pipes, so Core
+  (and any caller that waits for the script) was held until the server exited. The server is now launched through WMI
+  (`Win32_Process.Create`), and `Get-Health` skips Windows PowerShell 5.1's 2 s proxy auto-detection. Core wake via
+  `/v1/services/memory-fabric/ensure`: 12.3 s; `STOP.bat` 7 s.
+
+## Bugs found and fixed
+* **Security: delta-assembled messages lost their sender.** A message assembled from `text_delta` events took the trust of
+  whoever *closed* the stream, so a bot's "user"-role deltas on a stream closed by a user-facing client were promoted to
+  S0. The buffer now keeps the sender's `user_facing` flag and module (`tests/integration/test_delta_trust.py`, RED then
+  GREEN).
+* **SSE `scopes` was parsed but never applied** to `/v1/subscribe`; it now narrows events (fnmatch, combined with the ACL
+  predicate) (`tests/integration/test_sse.py`, over a real socket).
+* **`memfab tap once`** (real cli-bridge ingest) was a stub; it now ingests the jobs folder, and refuses while the API is
+  running because the API tails the folder itself (`tap status` prints job-folder info).
+* **Harness flake, not a product bug:** the forced-kill test's readiness probe died on a TCP self-connect echoing the
+  request line (`BadStatusLine`); it now treats `http.client.HTTPException` as "not ready yet".
+* Unused imports removed (ruff F401); `ruff --select F,E9,B` has only style items left.
+
+## New
+* `tests/live/` (opt-in, `MEMFAB_LIVE=1`): real Core shapes, `InsufficientRam` and unknown-model errors, real router round
+  trip, real PRIV test through a recording tap, real idle predicate, real GPU residency / observe job / P0 pre-emption
+  (these wait for the GPU and **fail rather than skip** if it never frees), and a replay of real dev-kit OpenCode sessions
+  (`evals/replay_opencode.py` reads only `session_message` / `session_part` from a private copy of `opencode.db`).
+* TMP eval suite (`evals/runner.py`, `suite_tmp`): temporal questions by ISO date and "N days ago", with a wrong-day
+  control. Tracked, target >= 0.85.
+* `clients/typescript/memfab-client.ts` (Node 18+, `fetch` only, runs on Node 22 with type stripping) and
+  `tests/e2e/test_typescript_client.py` (real server, burst of 120 events, idempotent retry, spool when the server is down).
+* `pyproject.toml`: `onnx` optional extra (`onnxruntime`, `tokenizers`) and the `live` marker.
+
+## Still not done (needs the owner)
+* **GPU runs of the real observer.** The Jarvis app (`ornith-uncensored:9b`, priority 70) holds the 6 GB GPU almost all the
+  time, so Gear 2 correctly stays closed. Two real acquires got through and were pre-empted by the app (release in
+  0.015-0.5 s, which is itself the pre-emption measurement). A third showed that `qwen3.5:9b` (4.86 GB of weights) fails
+  its warm-up at `num_ctx` 4096-8192 on this card even with the card free, so **Gear 2 needs the planned 2B/4B model**.
+* **No small observer model and no embedding model are installed**, and downloading weights needs the owner's yes
+  (nothing has been downloaded). Until then the hash embedder (`hash-v1-384`) is the only one measured, and Gear 1 on this
+  box can only run a 9B on the CPU, which Core refuses (`insufficient_ram`, 1.1-3.4 GB free).
+* Real cli-bridge job recording (spends the owner's CLI quota), dev-kit proxy patch (another repo), real audio-engine
+  voice-latency regression (needs a GPU session).

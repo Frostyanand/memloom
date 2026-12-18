@@ -48,7 +48,7 @@ def test_each_violation_blocks():
 
 
 def test_own_lease_and_own_requests_are_ignored():
-    own = [{"module": "memory-fabric", "actual_vram_mb": 4800}]
+    own = [{"module": "memory-fabric", "actual_vram_mb": 0, "vram_est_mb": 5400, "execution_mode": "gpu"}]   # real Core shape
     v = verdict(snap(leases=own, services=[{"module": "memory-fabric", "active_requests": 1}], vram=300))
     assert v.idle, v.reasons                                            # our own model holds the VRAM
     cpu_own = [{"module": "memory-fabric", "actual_vram_mb": 0}]
@@ -129,7 +129,7 @@ def test_gear2_closes_on_each_signal(lv, what):
     s, ck, box = sched(lv, core)
     s.tick(); ck.t = 130
     assert 2 in s.tick()["gears"]
-    ck.t = 135
+    ck.t = 160                                                          # past the 10 s / 20 s snapshot caches
     if what == "services":
         core.active_requests = {"cli-bridge": 1}
     elif what == "vram":

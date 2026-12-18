@@ -114,7 +114,8 @@ class FakeCore(_Base):
             leases += list(self.other_leases)
             for lid, b in self.acquired.items():
                 leases.append({"lease_id": lid, "module": "memory-fabric", "protected_p0": False,
-                               "actual_vram_mb": 0 if b.get("runtime_preference") == "cpu_ram" else 4800})
+                               "actual_vram_mb": 0, "vram_est_mb": 0 if b.get("runtime_preference") == "cpu_ram" else 4800,
+                               "execution_mode": "cpu_ram" if b.get("runtime_preference") == "cpu_ram" else "gpu"})
             return 200, {"ok": True, "leases": leases}
         if path == "/v1/system/hardware":
             return 200, {"free_ram_mb": 4000, "total_ram_mb": 16000, "free_vram_mb": self.free_vram_mb}

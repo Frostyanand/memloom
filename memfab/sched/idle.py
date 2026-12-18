@@ -37,7 +37,9 @@ def evaluate(snap: Snapshot, *, need_vram_mb: float, margin_mb: float, idle_minu
     busy = [s for s in snap.services if s.get("module", s.get("id")) != own and (s.get("active_requests") or 0) > 0]
     if busy:
         why.append("active_requests:" + ",".join(str(s.get("module", s.get("id"))) for s in busy))
-    own_gpu = any(l.get("module") == own and (l.get("actual_vram_mb") or 0) > 0 for l in snap.leases)
+    own_gpu = any(l.get("module") == own and ((l.get("actual_vram_mb") or 0) > 0 or
+                                              (l.get("execution_mode") not in (None, "", "cpu_ram") and (l.get("vram_est_mb") or 0) > 0))
+                  for l in snap.leases)       # real Core reports actual_vram_mb=0 until its next accounting pass
     if own_gpu:
         pass                                   # our own model holds the VRAM; do not stop ourselves for using it
     elif snap.free_vram_mb is None:

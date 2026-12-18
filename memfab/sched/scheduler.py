@@ -78,6 +78,7 @@ class Scheduler:
         self._night_enq_at = -1e9
         self._last_snap: dict = {"lease_modules": [], "active_requests": []}
         self._g2_open = False
+        self._cache: dict = {}
         self.state = {"p0_active": False, "pause": False, "gears": [1], "worker": "stopped", "core": "unknown",
                       "gear2": {"idle_for": 0.0, "reasons": ["not_evaluated"], "blocked": False}}
 
@@ -95,7 +96,7 @@ class Scheduler:
         on any violation and records the snapshot the start decision was based on."""
         cfg = self.svc.cfg
         try:
-            snap = self.snapshot()
+            snap = self.snapshot(fresh=True)
         except CoreError:
             snap = None
         if snap is None:
@@ -120,8 +121,12 @@ class Scheduler:
     def _local_now(self) -> datetime:
         return timeutil.now().astimezone(timeutil.get_tz(self.svc.cfg.time.timezone))
 
-    def snapshot(self) -> idle.Snapshot | None:
-        """Core + host signals. None when Core is unreachable (Gear 2 is then unavailable)."""
+    def snapshot(self, fresh: bool = False) -> idle.Snapshot | None:
+        """Core + host signals. None when Core is unreachable (Gear 2 is then unavailable).
+
+        Costs measured on the real Core: leases 2 ms, hardware 0.8 s, services 5.4 s. Leases are read every time; hardware
+        is cached 10 s and services 20 s (and only asked when nothing cheaper already rules Gear 2 out). `fresh=True`
+        (right before a Gear-2 job starts) bypasses the caches."""
         rt, cfg = self.svc.runtime, self.svc.cfg
         night = activity.in_night_window(self._local_now(), cfg.sleep.night_window)
         uidle = self.idle_probe()
@@ -130,10 +135,20 @@ class Scheduler:
                 return None
             return idle.Snapshot([], [], float("inf"), uidle, night)
         leases = rt.leases()                                   # CoreError -> caller marks Core down
+        now = self.clock()
+        services: list = []
+        vram = None
         try:
-            services = rt.services()
-            hw = rt.hardware()
-            vram = hw.get("free_vram_mb")
+            c = self._cache
+            if fresh or now - c.get("hw_t", -1e9) > 10:
+                c["hw"], c["hw_t"] = rt.hardware().get("free_vram_mb"), now
+            vram = c["hw"]
+            others = [l for l in leases if l.get("module") != idle.OWN_MODULE]
+            user_ok = night or (uidle is not None and uidle >= cfg.sleep.idle_minutes * 60)
+            if not others and user_ok and (vram is None or vram >= 0):
+                if fresh or now - c.get("svc_t", -1e9) > 20:
+                    c["svc"], c["svc_t"] = rt.services(), now
+                services = c["svc"]
         except CoreError:                                      # cannot prove idle -> not idle (but Core is up)
             services, vram = [{"module": "?unknown", "active_requests": 1}], None
         return idle.Snapshot(leases, services, vram, uidle, night)

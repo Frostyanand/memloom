@@ -6,7 +6,7 @@ import re
 import sqlite3
 
 from memfab import timeutil
-from memfab.errors import conflict, invalid, not_found
+from memfab.errors import invalid, not_found
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9\-]*$")
 

@@ -83,3 +83,12 @@ def run_doctor(p, cfg, as_json: bool = False) -> int:
         print("doctor:", "all required checks passed" if not failed else f"{len(failed)} required check(s) failed",
               f"({len(warned)} warning(s))" if warned else "")
     return 0 if not failed else 1
+
+
+def api_healthy(cfg) -> bool:
+    """True when a memory API is already answering on the configured port."""
+    try:
+        with urllib.request.urlopen(f"http://{cfg.server.host}:{cfg.server.port}/health", timeout=1.5) as r:
+            return bool(json.loads(r.read()).get("ok"))
+    except Exception:  # noqa: BLE001
+        return False

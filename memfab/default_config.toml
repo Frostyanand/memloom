@@ -18,7 +18,7 @@ ollama_url = ""
 standalone_gpu = false
 
 [cloud]
-router_url = "http://127.0.0.1:11437"
+router_url = "auto"
 slug = "memory_extract"
 fallback_slug = "chat"
 upgrade_on_cloud = false
@@ -70,6 +70,7 @@ cpu_busy_sec = 30.0
 cpu_resume_pct = 60.0
 cpu_resume_sec = 60.0
 lease_idle_release_sec = 120
+lease_refused_backoff_sec = 30
 
 [retrieval]
 rrf_k = 60

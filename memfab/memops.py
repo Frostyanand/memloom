@@ -1,12 +1,11 @@
 """Explicit memory operations: remember, correct (+tombstone), pin, suppress, closure, feedback (plan 19.2, 22.4)."""
 from __future__ import annotations
 
-import json
 
 from memfab import auth, ids, timeutil
 from memfab.errors import ApiError, conflict, invalid, not_found, scope_denied
 from memfab.observer.schema import SUBTYPE_TYPE
-from memfab.store import memory as M, retention, tags as tagstore
+from memfab.store import memory as M, retention
 
 VISIBLE = ("active", "tentative", "disputed", "suppressed", "superseded")
 

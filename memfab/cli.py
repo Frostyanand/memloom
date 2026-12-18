@@ -288,7 +288,9 @@ def main(argv: list[str] | None = None) -> int:
     uc.set_defaults(fn=cmd_ui_code)
     au = sub.add_parser("audit"); au.add_argument("what", choices=["gear2", "egress"])
     au.add_argument("--hours", type=float, default=48.0); au.set_defaults(fn=cmd_audit)
-    t = sub.add_parser("tap"); t.add_argument("action", choices=["status", "once"]); t.set_defaults(fn=cmd_tap)
+    t = sub.add_parser("tap"); t.add_argument("action", choices=["status", "once"])
+    t.add_argument("--jobs-dir", help="cli-bridge jobs folder (default: <fabric>/workspaces/cli-bridge/jobs)")
+    t.set_defaults(fn=cmd_tap)
     args = ap.parse_args(argv)
     return args.fn(args)
 

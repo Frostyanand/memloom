@@ -73,3 +73,32 @@ model, no real router. `tests/integration/test_gears.py` (48 tests, 1 slow).
 
 Not run / not claimed: real audio-engine session, real Ollama `/api/ps` shape, real cloud-router logs and the
 `memory_extract` slug, any model quality, the 48 h real-use audit.
+
+---
+
+# Real-stack verification (Core, Ollama, GPU, cloud-router, dev-kit data)
+
+Run on the owner's machine: RTX 4050 6 GB, i7-13700HX, 16 GB RAM (free RAM 1.1-3.4 GB), real `jarvis-core.exe`.
+`tests/live/` (opt-in, `MEMFAB_LIVE=1`); raw numbers in `workspaces/memory-fabric/live_report.jsonl`.
+
+| Gate / claim | Target | Result |
+|---|---|---|
+| Real Core read shapes (`/v1/leases`, `/v1/system/hardware`, `/v1/services`) | parse | pass; 2 ms / 0.8 s / 5.4 s (per-call timeouts raised accordingly) |
+| Real `InsufficientRam` and unknown-model errors | mapped to typed errors | pass |
+| Real cloud-router round trip (synthetic payload) | JSON parsed | pass, 35-48 s per call; upstream tiers sometimes 504 (worker retries) |
+| PRIV through the real router with a recording tap | 0 personal/private/secret payloads | **0 sentinel strings in any body the router received**; private stream denied (`event_privacy_private`); personal stream never reached Gear 3; a redacted secret-bearing stream is allowed (nothing secret left to send); real model output passed the gate |
+| Gear 2 closed while another module holds the GPU | closed | pass with the real `jarvis-app` lease (`other_leases:jarvis-app`, `vram_free_696<5900`) |
+| GPU lease released after another module takes the GPU | <= 2 s | **0.015 s, 0.45 s, 0.53 s** observed (the real `jarvis-app` re-acquired mid-job three times) |
+| Real P0 (gpu-slot priority 95) pre-empting a running Gear-2 job | <= 2 s | **not measured**: the GPU never stayed free long enough to start a job (the app holds it) |
+| Real observer job on the GPU, extraction quality (EXT) with a real model | key-item recall >= 0.85 / halluc <= 0.03 | **not measured** - see below |
+| Real dev-kit OpenCode sessions replayed (3 tasks, 5 sessions, 44 events) | every `task_report.json` changed file in the file ledger | pass (3/3) |
+| Forced-kill durability, 1,000 trials (real subprocess, `kill`) | 0 acked events lost, 0 duplicates | see `docs/DURABILITY_RESULT.md` once the run completes |
+| TMP (temporal questions), 3 seeds x 60 questions x 2 phrasings | >= 0.85 (tracked) | 1.00 / 1.00 / 1.00; gold returned for the wrong day 0 / 0 / 0.017 |
+| TypeScript client against a live server | roundtrip, idempotency, spool | pass |
+| `START.bat` under Core | returns promptly, healthy | 12.3 s via `/v1/services/memory-fabric/ensure` (was 36.7 s); scheduler sees Core (`core: up`, gears `[0,1,3]`) |
+| Full non-live suite | green | 448 collected, all passed |
+
+**Why the real-model numbers are missing.** (1) The app holds the GPU, so Gear 2 correctly never opens. (2) With the GPU free,
+`qwen3.5:9b` (4.86 GB weights) failed its warm-up at `num_ctx` 4096 and 8192 on the 6 GB card, so the plan's Gear-2 model
+(`qwen3.5:4b`) is required. (3) No 2B/4B observer model and no embedder exist locally and nothing was downloaded without
+the owner's permission. The scripted-model results in the Phase 3 table still prove the mechanics, not model quality.

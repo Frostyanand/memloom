@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import threading
 from pathlib import Path
 
-from memfab import auth, ids, paths as pathsmod, timeutil
+from memfab import auth, paths as pathsmod, timeutil
 from memfab import config as cfgmod
 from memfab.auth import Client, ClientRegistry
-from memfab.errors import ApiError, conflict, invalid, not_found, scope_denied
+from memfab.errors import ApiError, invalid, not_found, scope_denied
 from memfab.events import EventBus
 from memfab.ingest.pipeline import IngestService
 from memfab.ledgers import routines as routled
@@ -20,7 +19,7 @@ from memfab.embed.pipeline import EmbedPipeline
 from memfab.memops import MemOps
 from memfab.metrics import Metrics
 from memfab.retrieval.search import Retriever
-from memfab.observer import gate as _gate, schema as obs_schema, triggers as obs_triggers
+from memfab.observer import schema as obs_schema, triggers as obs_triggers
 from memfab.observer.service import ObserverService
 from memfab.sched.core_client import CoreClient, LocalRuntime
 from memfab.sched.scheduler import Scheduler

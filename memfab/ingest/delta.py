@@ -20,6 +20,7 @@ class _Buf:
     first_ts: str | None = None
     meta: dict = field(default_factory=dict)
     module: str = ""
+    user_facing: bool = False
 
 
 class DeltaAssembler:
@@ -29,14 +30,14 @@ class DeltaAssembler:
         self._clock = clock
 
     def add(self, stream_id: str, message_id: str, role: str, content: str, ts: str | None, meta: dict | None,
-            module: str = "") -> dict | None:
+            module: str = "", user_facing: bool = False) -> dict | None:
         """Buffer a delta. Returns an assembled event dict if the 64 KB cap triggered a flush."""
         with self._lock:
             key = (stream_id, message_id)
             b = self._buf.get(key)
             if b is None:
                 b = self._buf[key] = _Buf(stream_id, message_id, role, first_ts=ts, meta=dict(meta or {}),
-                                          module=module)
+                                          module=module, user_facing=user_facing)
             b.parts.append(content)
             b.size += len(content.encode("utf-8"))
             b.last = self._clock()
@@ -50,7 +51,8 @@ class DeltaAssembler:
         meta["message_id"] = b.message_id
         meta["assembled_from_deltas"] = True
         return {"stream_id": b.stream_id, "role": b.role, "kind": "message", "content": "".join(b.parts),
-                "ts": b.first_ts, "meta": meta, "idem_key": f"delta:{b.message_id}", "module": b.module}
+                "ts": b.first_ts, "meta": meta, "idem_key": f"delta:{b.message_id}", "module": b.module,
+                "_user_facing": b.user_facing}
 
     def flush_stream(self, stream_id: str) -> list[dict]:
         with self._lock:

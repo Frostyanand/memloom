@@ -1,7 +1,6 @@
 """L0 capture + L1 deterministic processing (plan 10). All DB work runs on the writer thread."""
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from typing import Callable
@@ -94,7 +93,7 @@ class IngestService:
             st = self._require_stream(conn, client, stream_id, need_open=False)
             for ev in self.assembler.flush_stream(stream_id):
                 if st["status"] == "open":
-                    self._ingest_one(conn, client, st, ev)
+                    self._ingest_one(conn, self._delta_client(ev, client), st, ev)
             if st["status"] == "open":
                 conn.execute("UPDATE stream SET status=?, closed_at=? WHERE stream_id=?",
                              (status, timeutil.now_iso(), stream_id))
@@ -161,6 +160,11 @@ class IngestService:
                     self.on_event({"type": "event", "event_id": r["event_id"], "stream_id": sid,
                                    "namespace": ns_cache[sid]})
         return {"results": results}
+
+    @staticmethod
+    def _delta_client(ev: dict, fallback: Client) -> Client:
+        """An assembled message keeps the trust of the client that SENT the deltas, never the one that flushed them."""
+        return Client(ev.get("module") or fallback.client_id, write_scopes=["*"], user_facing=bool(ev.pop("_user_facing", False)))
 
     def flush_deltas(self) -> int:
         """Called by the maintenance ticker: flush assembled messages whose 3 s window expired."""
@@ -232,14 +236,13 @@ class IngestService:
             if not mid:
                 raise invalid("text_delta needs meta.message_id")
             flushed = self.assembler.add(stream_id, mid, role, ev.get("content", ""), ev.get("ts"), meta,
-                                         module=client.client_id)
+                                         module=client.client_id, user_facing=client.user_facing)
             if flushed is not None:
-                flushed["_user_facing"] = client.user_facing
-                return self._ingest_one(conn, client, st, flushed)
+                return self._ingest_one(conn, self._delta_client(flushed, client), st, flushed)
             return {"status": "buffered", "event_id": None}
         # a non-delta event first flushes this stream's assembled deltas (keeps order)
         for assembled in self.assembler.flush_stream(stream_id):
-            self._ingest_one(conn, client, st, assembled)
+            self._ingest_one(conn, self._delta_client(assembled, client), st, assembled)
             st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (stream_id,)).fetchone()
 
         # ---- redaction (before anything is written)

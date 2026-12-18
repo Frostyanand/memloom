@@ -21,6 +21,9 @@ dependencies = [
   "tzlocal>=5",
 ]
 
+[project.optional-dependencies]
+onnx = ["onnxruntime>=1.20", "tokenizers>=0.20"]
+
 [project.scripts]
 memfab = "memfab.cli:main"
 
@@ -45,6 +48,7 @@ markers = [
   "e2e: end to end through the HTTP API",
   "slow: long running",
   "laptop: requires real hardware/models",
+  "live: real Core/Ollama/GPU/router (MEMFAB_LIVE=1)",
   "eval: evaluation suites",
 ]
 asyncio_mode = "auto"

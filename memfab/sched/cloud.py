@@ -15,6 +15,23 @@ from memfab.sched.egress import EgressDenied, contains_private, payload_sha
 from memfab.sched.llm import LlmBadOutput, LlmError, LlmResult, LlmTimeout
 
 
+def resolve_router_url(configured: str, fabric_root) -> str:
+    """`auto` (the default) follows the router's own port file (modules.json: logs/cloud_router.port) - on the owner's
+    machine the router listens on 11438 although its README says 11437."""
+    from pathlib import Path
+
+    if configured and configured != "auto":
+        return configured
+    if fabric_root is not None:
+        pf = Path(fabric_root) / "modules" / "cloud-router" / "logs" / "cloud_router.port"
+        try:
+            port = int(pf.read_text(encoding="utf-8").strip())
+            return f"http://127.0.0.1:{port}"
+        except (OSError, ValueError):
+            pass
+    return "http://127.0.0.1:11437"
+
+
 def with_schema(messages: list[dict], schema: dict | None) -> list[dict]:
     """Providers differ in structured-output support, so the schema travels in the prompt too."""
     if not schema:
@@ -39,6 +56,8 @@ def parse_json_text(raw: str) -> dict:
 
 
 class CloudClient:
+    _missing: dict[tuple[str, str], float] = {}          # (router, slug) -> when the router said 404 (remembered 10 min)
+
     def __init__(self, router_url: str, slug: str, fallback_slug: str, guard, *, transport=None):
         """`guard(job_id, kind, messages) -> dict` raises EgressDenied; in the worker it calls the API."""
         self.base, self.slug, self.fallback, self.guard = router_url.rstrip("/"), slug, fallback_slug, guard
@@ -55,6 +74,9 @@ class CloudClient:
         t0 = time.perf_counter()
         r = None
         for slug in dict.fromkeys([self.slug, self.fallback]):
+            gone = self._missing.get((self.base, slug))
+            if gone is not None and slug != self.fallback and time.monotonic() - gone < 600:
+                continue                                     # the router has no such route: do not ask it every time
             try:
                 r = self.http.post(f"{self.base}/route/{slug}", json=body, timeout=timeout)
             except httpx.TimeoutException as e:
@@ -63,6 +85,7 @@ class CloudClient:
                 raise LlmError(f"cloud router unreachable: {type(e).__name__}") from e
             if r.status_code != 404:
                 break
+            self._missing[(self.base, slug)] = time.monotonic()
         if r is None or r.status_code != 200:
             raise LlmError(f"cloud router {getattr(r, 'status_code', '?')}: {getattr(r, 'text', '')[:200]}")
         try:

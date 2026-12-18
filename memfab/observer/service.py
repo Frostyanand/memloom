@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import logging
 
-from memfab import timeutil
 from memfab.errors import ApiError
 from memfab.observer import gate, schema as sch, slicer, triggers
 from memfab.store import jobs
