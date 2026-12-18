@@ -1,0 +1,97 @@
+[server]
+host = "127.0.0.1"
+port = 11442
+durability = "fsync"
+
+[paths]
+fabric_root = "auto"
+workspace = "auto"
+uv = "auto"
+
+[core]
+url = "http://127.0.0.1:11440"
+enabled = true
+lease_priority_gear1 = 15
+lease_priority_gear2 = 20
+heartbeat_sec = 10
+ollama_url = ""
+standalone_gpu = false
+
+[cloud]
+router_url = "http://127.0.0.1:11437"
+slug = "memory_extract"
+enabled = true
+allowed_job_kinds = ["reflect_project", "conflict_adjudicate", "rederive_audit", "dead_letter", "eval_judge"]
+
+[models]
+observer_gear1 = "qwen3.5:2b"
+observer_gear2 = "qwen3.5:4b"
+observer_gear2_large = "qwen3.5:9b"
+gear1_num_ctx = 8192
+gear2_num_ctx = 16384
+gear1_threads = "auto"
+embedder = "bge-m3-int8"
+embed_dim = 1024
+reranker = "ms-marco-MiniLM-L-6-v2-int8"
+tokenizer = "qwen"
+
+[observer]
+trigger_tokens = 4000
+max_slice_tokens_gear1 = 6000
+max_slice_tokens_gear2 = 12000
+recent_obs_in_prompt = 20
+include_thinking = false
+buddy_trigger_turns = 6
+max_attempts_local = 2
+
+[retrieval]
+rrf_k = 60
+channel_top_k = 50
+fused_top_k = 60
+rerank_top_k = 30
+rerank_default = true
+buddy_rerank = "auto"
+min_final_score = 0.35
+budget_default = 2000
+budget_local_agent = 2500
+budget_cloud_agent = 6000
+budget_buddy = 1500
+budget_master_brief = 1500
+token_safety_margin = 0.10
+
+[retention]
+durable_half_life = 730
+durable_floor = 0.5
+project_active_half_life = 180
+project_active_floor = 0.2
+project_closed_half_life = 30
+project_closed_floor = 0.05
+operational_half_life = 14
+operational_floor = 0.02
+ephemeral_half_life = 3
+ephemeral_floor = 0.01
+
+[bridge]
+enabled = true
+source_kinds = ["master", "routine_run", "voice", "chat"]
+source_namespaces_excluded = ["dev/*", "buddy"]
+per_module_overrides = {}
+
+[sleep]
+night_window = "01:30-06:00"
+idle_minutes = 10
+max_invalidation_ratio = 0.15
+circuit_breaker_errors = 3
+corroboration_sessions = 2
+
+[buddy]
+hot_sessions = 10
+prefetch_ttl_sec = 10
+vault_passphrase = false
+
+[time]
+timezone = "auto"
+
+[ui]
+enabled = true
+session_hours = 12
