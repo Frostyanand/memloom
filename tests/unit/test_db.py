@@ -19,8 +19,9 @@ def mdb(tmp_path):
 
 def test_migrate_creates_schema_and_is_idempotent(tmp_path):
     p = tmp_path / "m.db"
-    assert dbm.migrate(p) == 1
-    assert dbm.migrate(p) == 1
+    latest = max(v for v, _ in dbm.migration_files())
+    assert dbm.migrate(p) == latest
+    assert dbm.migrate(p) == latest
     c = dbm.connect(p)
     names = {r[0] for r in c.execute("select name from sqlite_master")}
     for t in ("stream", "event_index", "event_fts", "memory", "memory_fts", "task", "artifact", "job",
@@ -32,10 +33,10 @@ def test_migrate_creates_schema_and_is_idempotent(tmp_path):
 
 def test_migration_backup_when_upgrading(tmp_path):
     p = tmp_path / "m.db"
-    dbm.migrate(p)
     extra = tmp_path / "mig"
     extra.mkdir()
-    (extra / "0001_init.sql").write_text((dbm.MIGRATIONS_DIR / "0001_init.sql").read_text(encoding="utf-8"))
+    (extra / "0001_init.sql").write_text((dbm.MIGRATIONS_DIR / "0001_init.sql").read_text(encoding="utf-8"), encoding="utf-8")
+    dbm.migrate(p, directory=extra)
     (extra / "0002_more.sql").write_text("CREATE TABLE more (a INTEGER);")
     bk = tmp_path / "bk"
     assert dbm.migrate(p, backup_dir=bk, directory=extra) == 2

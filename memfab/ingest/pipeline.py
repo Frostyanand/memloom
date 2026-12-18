@@ -322,6 +322,8 @@ class IngestService:
                                      args=None, meta=meta, content=full_content)
         if task_id and (meta.get("task_status") or meta.get("plan_step")):
             self._explicit_task_meta(conn, task_id, meta, tier, client_id, event_id)
+            if meta.get("task_status"):
+                self._observer_check(conn, stream_id, trigger="task_status")
 
         # ---- preamble
         if st["kind"] in PREAMBLE_KINDS and role == "user" and kind == "message" and ftext:

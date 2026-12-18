@@ -1,0 +1,156 @@
+{
+ "joy": {
+  "valence": 0.8,
+  "arousal": 0.6,
+  "seeds": [
+   "I am so happy today, everything went great",
+   "That made me really glad and excited",
+   "I'm thrilled, this is wonderful news",
+   "We celebrated and laughed all evening",
+   "I feel joyful and light"
+  ]
+ },
+ "sadness": {
+  "valence": -0.7,
+  "arousal": 0.3,
+  "seeds": [
+   "I feel really sad and down today",
+   "It made me cry, I am heartbroken",
+   "I miss them so much it hurts",
+   "Everything feels empty and gloomy",
+   "I'm so sorry, I feel hopeless and low"
+  ]
+ },
+ "anger": {
+  "valence": -0.7,
+  "arousal": 0.8,
+  "seeds": [
+   "I am furious about what they did",
+   "That makes me so angry and mad",
+   "I can't stand this, I'm really pissed off",
+   "I'm fed up and outraged",
+   "They betrayed me and I'm livid"
+  ]
+ },
+ "fear": {
+  "valence": -0.7,
+  "arousal": 0.8,
+  "seeds": [
+   "I am scared of what might happen",
+   "I'm terrified and afraid of the results",
+   "It frightens me, I feel in danger",
+   "I'm afraid to go there alone",
+   "I am panicking and frightened"
+  ]
+ },
+ "anxiety": {
+  "valence": -0.5,
+  "arousal": 0.7,
+  "seeds": [
+   "I'm anxious and worried about the exam",
+   "I can't stop worrying, my mind keeps racing",
+   "I feel nervous and on edge all the time",
+   "I'm stressed about the deadline and can't sleep",
+   "I'm uneasy and overwhelmed with worry"
+  ]
+ },
+ "tiredness": {
+  "valence": -0.3,
+  "arousal": 0.1,
+  "seeds": [
+   "I'm exhausted and burned out",
+   "I am so tired, I can barely keep my eyes open",
+   "I feel drained, I need rest",
+   "I haven't slept and I'm worn out",
+   "I'm completely wiped out today"
+  ]
+ },
+ "loneliness": {
+  "valence": -0.6,
+  "arousal": 0.3,
+  "seeds": [
+   "I feel lonely and isolated",
+   "Nobody calls me, I have no one to talk to",
+   "I feel alone even in a crowd",
+   "I miss having friends around",
+   "I'm by myself again and it hurts"
+  ]
+ },
+ "pride": {
+  "valence": 0.7,
+  "arousal": 0.6,
+  "seeds": [
+   "I'm so proud of what I accomplished",
+   "I did it, I finally achieved my goal",
+   "I feel proud of my work and progress",
+   "They said I did an excellent job and it felt great",
+   "I passed with top marks and I am proud"
+  ]
+ },
+ "love": {
+  "valence": 0.8,
+  "arousal": 0.5,
+  "seeds": [
+   "I love her so much, she means everything to me",
+   "I care deeply about my family",
+   "I adore spending time with him",
+   "My heart is full of love and affection",
+   "I feel so close and grateful for my partner"
+  ]
+ },
+ "frustration": {
+  "valence": -0.5,
+  "arousal": 0.6,
+  "seeds": [
+   "I'm so frustrated, nothing works",
+   "This keeps failing and it's annoying",
+   "I'm irritated, I've tried everything and it's still broken",
+   "Why does this always go wrong, I'm fed up",
+   "It's maddening, I keep hitting the same wall"
+  ]
+ },
+ "relief": {
+  "valence": 0.5,
+  "arousal": 0.3,
+  "seeds": [
+   "What a relief, it's finally over",
+   "I feel relieved, the test came back fine",
+   "Thank goodness, the stress is gone",
+   "I can finally relax now",
+   "I'm so relieved it worked out"
+  ]
+ },
+ "shame": {
+  "valence": -0.6,
+  "arousal": 0.5,
+  "seeds": [
+   "I'm ashamed of what I did",
+   "I feel embarrassed and humiliated",
+   "I feel guilty and regret it deeply",
+   "I'm so embarrassed I want to hide",
+   "I let everyone down and feel ashamed"
+  ]
+ },
+ "hope": {
+  "valence": 0.5,
+  "arousal": 0.4,
+  "seeds": [
+   "I'm hopeful that things will get better",
+   "I look forward to what comes next",
+   "I believe it will work out in the end",
+   "There is a chance, and I feel optimistic",
+   "I am hoping for good news soon"
+  ]
+ },
+ "neutral": {
+  "valence": 0.0,
+  "arousal": 0.1,
+  "seeds": [
+   "Please list the files in the project folder",
+   "What time is the meeting scheduled for",
+   "Update the configuration and run the build",
+   "The report is due on Friday",
+   "Show me the latest changes to the module"
+  ]
+ }
+}

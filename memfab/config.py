@@ -60,8 +60,8 @@ class Models(_S):
     gear1_num_ctx: int = 8192
     gear2_num_ctx: int = 16384
     gear1_threads: str | int = "auto"
-    embedder: str = "bge-m3-int8"
-    embed_dim: int = 1024
+    embedder: str = "auto"
+    embed_dim: int = 0  # 0 = take the dimension from the loaded embedder
     reranker: str = "ms-marco-MiniLM-L-6-v2-int8"
     tokenizer: str = "qwen"
 
@@ -74,6 +74,17 @@ class Observer(_S):
     include_thinking: bool = False
     buddy_trigger_turns: int = 6
     max_attempts_local: int = 2
+
+
+class Worker(_S):
+    spawn: bool = True
+    idle_exit_sec: int = 300
+    poll_sec: float = 2.0
+    cpu_busy_pct: float = 85.0
+    cpu_busy_sec: float = 30.0
+    cpu_resume_pct: float = 60.0
+    cpu_resume_sec: float = 60.0
+    lease_idle_release_sec: int = 120
 
 
 class Retrieval(_S):
@@ -142,6 +153,7 @@ class Config(_S):
     cloud: Cloud = Cloud()
     models: Models = Models()
     observer: Observer = Observer()
+    worker: Worker = Worker()
     retrieval: Retrieval = Retrieval()
     retention: Retention = Retention()
     bridge: Bridge = Bridge()

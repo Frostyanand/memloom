@@ -10,7 +10,7 @@ _lock = threading.Lock()
 _last_ms = 0
 _last_rand = 0
 
-PREFIXES = {"ev", "mem", "st", "tk", "en", "ed", "job", "run", "blk", "ho", "ar", "cmd", "err", "rv", "sum", "tag", "tb", "rt", "ti"}
+PREFIXES = {"ev", "mem", "st", "tk", "en", "ed", "job", "run", "blk", "ho", "ar", "cmd", "err", "rv", "sum", "tag", "tb", "rt", "ti", "rvi", "fb"}
 
 
 def _encode(value: int, length: int) -> str:

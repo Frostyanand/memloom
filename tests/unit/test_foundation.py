@@ -45,7 +45,7 @@ def test_defaults_load():
     assert c.server.port == 11442
     assert c.server.host == "127.0.0.1"
     assert c.retrieval.min_final_score == 0.35
-    assert c.models.embed_dim == 1024
+    assert c.models.embed_dim == 0 and c.models.embedder == "auto"
 
 
 def test_workspace_overrides_and_env_override(tmp_path):

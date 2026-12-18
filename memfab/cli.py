@@ -31,6 +31,7 @@ def cmd_serve(args) -> int:
     config = uvicorn.Config(app, host=cfg.server.host, port=args.port or cfg.server.port, log_level="warning",
                             access_log=False)
     server = uvicorn.Server(config)
+    svc.api_url = f"http://127.0.0.1:{config.port}"
     app.state.shutdown_cb = lambda: setattr(server, "should_exit", True)
     (p.logs_dir).mkdir(parents=True, exist_ok=True)
     (p.logs_dir / "memfab-api.port").write_text(str(config.port))

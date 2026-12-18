@@ -27,6 +27,8 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         app.state.svc = svc
         app.state.stop_event = asyncio.Event()
         task = asyncio.create_task(_maintenance(svc, app.state.stop_event))
+        loop_tasks = [asyncio.create_task(_embed_loop(svc, app.state.stop_event)),
+                      asyncio.create_task(_scheduler_loop(svc, app.state.stop_event))]
         tap_task = None
         if svc.paths.fabric_root is not None and svc.cfg.core.enabled is not None:
             from memfab.taps.cli_bridge import CliBridgeTap
@@ -38,6 +40,8 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         finally:
             app.state.stop_event.set()
             task.cancel()
+            for t in loop_tasks:
+                t.cancel()
             if tap_task:
                 tap_task.cancel()
             svc.close()
@@ -87,6 +91,28 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         if not client.can_admin:
             raise scope_denied("admin only")
         return client
+
+    def worker_only(client: Client = Depends(current)) -> Client:
+        if not client.is_internal:
+            raise scope_denied("worker token required")
+        return client
+
+    # ---------------------------------------------------------------- internal (worker)
+    @app.get("/internal/v1/jobs/next")
+    def internal_next(request: Request, gears: str = "1", c: Client = Depends(worker_only)):
+        return svc_of(request).next_job([int(g) for g in gears.split(",") if g.strip().isdigit()])
+
+    @app.post("/internal/v1/jobs/{job_id}/heartbeat")
+    def internal_hb(job_id: str, request: Request, c: Client = Depends(worker_only)):
+        return svc_of(request).job_heartbeat(job_id)
+
+    @app.post("/internal/v1/jobs/{job_id}/fail")
+    def internal_fail(job_id: str, body: dict, request: Request, c: Client = Depends(worker_only)):
+        return svc_of(request).job_fail(job_id, body)
+
+    @app.post("/internal/v1/apply/observation")
+    def internal_apply(body: dict, request: Request, c: Client = Depends(worker_only)):
+        return svc_of(request).apply_observation(body)
 
     # ---------------------------------------------------------------- health
     @app.get("/health")
@@ -300,3 +326,29 @@ async def _maintenance(svc: MemoryService, stop: asyncio.Event) -> None:
         except Exception:  # keep the loop alive
             import logging
             logging.getLogger("memfab.maint").exception("maintenance tick failed")
+
+
+async def _embed_loop(svc: MemoryService, stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    while not stop.is_set():
+        try:
+            await asyncio.sleep(1.0)
+            await loop.run_in_executor(None, svc.embed.run_once)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            import logging
+            logging.getLogger("memfab.embed").exception("embed tick failed")
+
+
+async def _scheduler_loop(svc: MemoryService, stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    while not stop.is_set():
+        try:
+            await asyncio.sleep(5.0)
+            await loop.run_in_executor(None, svc.scheduler.tick)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            import logging
+            logging.getLogger("memfab.sched").exception("scheduler tick failed")

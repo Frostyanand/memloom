@@ -15,7 +15,14 @@ from memfab.events import EventBus
 from memfab.ingest.pipeline import IngestService
 from memfab.ledgers import routines as routled
 from memfab.ledgers import tasks as taskled
+from memfab.embed.base import load_embedder
+from memfab.embed.pipeline import EmbedPipeline
 from memfab.metrics import Metrics
+from memfab.observer import gate as _gate, schema as obs_schema, triggers as obs_triggers
+from memfab.observer.service import ObserverService
+from memfab.sched.core_client import CoreClient, LocalRuntime
+from memfab.sched.scheduler import Scheduler
+from memfab.store import jobs as jobstore, tags as tagstore
 from memfab.retrieval import context as ctx
 from memfab.retrieval import recall as rc
 from memfab.store import blocks as blockstore
@@ -40,6 +47,16 @@ class MemoryService:
         self.registry = ClientRegistry(self.db, paths.clients_dir)
         self._lock = threading.Lock()
         self.db.write(blockstore.seed_initial)
+        self.db.write(tagstore.seed_tags)
+        self.api_url = f"http://127.0.0.1:{cfg.server.port}"
+        self.embedder, self.embedder_note = load_embedder(cfg.models.embedder, paths.models_dir)
+        self.embed = EmbedPipeline(self.db, self.embedder)
+        self.runtime = (CoreClient(cfg.core.url) if (cfg.core.enabled and not cfg.core.ollama_url)
+                        else LocalRuntime(cfg.core.ollama_url))
+        self.observer = ObserverService(self)
+        self.scheduler = Scheduler(self)
+        self.ingest.on_observer_check = lambda conn, info: obs_triggers.check(conn, self.cfg, info["stream_id"],
+                                                                              info["trigger"])
         self.tap = None
         self.first_run_tokens: dict[str, str] = {}
         if not self.db.query("SELECT 1 FROM api_client LIMIT 1"):
@@ -59,11 +76,56 @@ class MemoryService:
 
     def close(self) -> None:
         try:
+            self.scheduler.stop()
             for ev in self.ingest.assembler.flush_all():
                 pass
             self.db.close()
         finally:
             self.raw.close()
+
+    def raw_text(self, event_id: str) -> str | None:
+        """Raw (redacted) content of an event, for verbatim checks beyond the filtered text."""
+        row = self.db.query_one("SELECT e.raw_offset, e.raw_length, e.blob_ref, s.raw_path FROM event_index e "
+                                "JOIN stream s USING(stream_id) WHERE e.event_id=?", (event_id,))
+        if row is None:
+            return None
+        if row["blob_ref"]:
+            return self.raw.get_blob(row["blob_ref"])
+        if row["raw_path"] and row["raw_offset"] is not None:
+            rec = self.raw.read_at(row["raw_path"], row["raw_offset"], row["raw_length"])
+            return rec["content"] if rec else None
+        return None
+
+    # ------------------------------------------------------------------ worker-facing (internal API)
+    def next_job(self, gears: list[int]) -> dict:
+        st = self.scheduler.state
+        if st["pause"]:
+            return {"job": None, "pause": True, "gears": []}
+        usable = [g for g in gears if g in st["gears"]]
+        job = self.db.write(lambda c: jobstore.lease_next(c, usable, "worker")) if usable else None
+        if job is None:
+            return {"job": None, "pause": False, "gears": st["gears"]}
+        ok = [g for g in usable if job["min_gear"] <= g <= job["max_gear"]]
+        gear = min(ok) if job["kind"] == "observe" else max(ok)
+        work = self.observer.prepare(job, gear)
+        return {"job": {"job_id": job["job_id"], "kind": job["kind"], "priority": job["priority"]}, "work": work,
+                "pause": False}
+
+    def apply_observation(self, body: dict) -> dict:
+        jid, gear = body.get("job_id"), int(body.get("gear") or 1)
+        try:
+            summary = self.observer.apply(jid, gear, body.get("output") or {}, body.get("extractor") or "observer:unknown")
+            return {"ok": True, "summary": summary}
+        except obs_schema.SchemaError as e:
+            st = self.observer.fail(jid, f"schema: {e}", gear=gear, kind="schema")
+            return {"ok": False, "error": f"schema: {str(e)[:300]}", "status": st["status"]}
+
+    def job_fail(self, job_id: str, body: dict) -> dict:
+        return self.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
+                                  kind=body.get("kind") or "error")
+
+    def job_heartbeat(self, job_id: str) -> dict:
+        return {"ok": self.db.write(lambda c: jobstore.heartbeat(c, job_id, "worker"))}
 
     # ------------------------------------------------------------------ auth
     def authenticate(self, token: str) -> Client | None:
@@ -307,8 +369,11 @@ class MemoryService:
 
     def health(self) -> dict:
         backlog = self.db.query_one("SELECT COALESCE(SUM(unobserved_tokens),0) t FROM stream WHERE status='open'")["t"]
-        return {"ok": True, "version": __version__, "vault": "not_initialised", "worker": "stopped",
-                "backlog_tokens": backlog, "gear_available": [0], "mode": self.paths.mode}
+        st = self.scheduler.state
+        return {"ok": True, "version": __version__, "vault": "not_initialised", "worker": st["worker"],
+                "backlog_tokens": backlog, "gear_available": [0] + st["gears"], "mode": self.paths.mode,
+                "embedder": self.embedder.model_id, "embed_pending": self.embed.pending_count(),
+                "jobs": jobstore.counts(self.db.read()), "core": st["core"]}
 
     def stats(self) -> dict:
         q = self.db.query_one

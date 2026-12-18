@@ -1,0 +1,368 @@
+"""Observer validation gate (plan 12.6). Runs inside the API writer transaction: steps 2-19, 21.
+
+Steps 9-10 (cosine based) and 20 (embedding) are completed by `embed.pipeline` after the items are committed.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Callable
+
+from memfab import timeutil
+from memfab.errors import ApiError
+from memfab.ledgers import tasks as taskled
+from memfab.observer import schema as sch
+from memfab.store import memory as M, retention, tags as tagstore
+
+S0_REQUIRED = {"constraint", "preference", "user_priority", "correction", "boundary"}
+BRIDGE_SUBTYPES = {"life_event", "user_state", "commitment", "relationship", "preference", "user_fact", "goal",
+                   "emotional_event", "autobiographical", "boundary"}
+FUTURE_OK = {"commitment", "goal", "life_event"}
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+@dataclass
+class GateInput:
+    stream_id: str
+    slice_map: dict[str, str]            # e1 -> event_id
+    obs_map: dict[str, str]              # o1 -> mem_id
+    to_seq: int
+    slice_tokens: int
+    output: dict
+    extractor: str
+    gear: int = 1
+    from_seq: int = 0
+    raw_text: Callable[[str], str | None] = lambda _eid: None
+    run_id: str | None = None
+    upgrade: bool = False
+
+
+@dataclass
+class GateResult:
+    added: list[str] = field(default_factory=list)
+    reinforced: list[str] = field(default_factory=list)
+    superseded: list[str] = field(default_factory=list)
+    disputed: list[str] = field(default_factory=list)
+    bridged: list[str] = field(default_factory=list)
+    ops_applied: int = 0
+    dropped: dict[str, int] = field(default_factory=dict)
+    noop: bool = False
+    gist: str = ""
+
+    def drop(self, why: str) -> None:
+        self.dropped[why] = self.dropped.get(why, 0) + 1
+
+    def summary(self) -> dict:
+        return {"added": len(self.added), "reinforced": len(self.reinforced), "superseded": len(self.superseded),
+                "disputed": len(self.disputed), "bridged": len(self.bridged), "ops_applied": self.ops_applied,
+                "dropped": dict(self.dropped), "noop": self.noop}
+
+
+# ---------------------------------------------------------------------------------------------- helpers
+def _parse_date(s: str | None) -> tuple[str | None, datetime | None]:
+    """-> (normalised string, datetime). Accepts ISO datetime or YYYY-MM-DD; invalid -> (None, None)."""
+    if not s:
+        return None, None
+    s = s.strip()
+    dt = timeutil.try_parse_iso(s)
+    if dt is None and _DATE.match(s):
+        dt = timeutil.try_parse_iso(s[:10] + "T00:00:00.000Z")
+    if dt is None:
+        return None, None
+    return (s[:10] if _DATE.fullmatch(s) else timeutil.iso(dt)), dt
+
+
+def _evidence_rows(conn, event_ids: list[str]):
+    q = ",".join("?" * len(event_ids))
+    return conn.execute(f"SELECT event_id, stream_id, seq, ts, role, kind, trust, tool_call_id, filtered_text, flags "
+                        f"FROM event_index WHERE event_id IN ({q})", tuple(event_ids)).fetchall()
+
+
+def _verbatim_ok(verbatim: str, rows, raw_text) -> bool:
+    nv = M.norm_text(verbatim)
+    if not nv:
+        return False
+    for r in rows:
+        if nv in M.norm_text(r["filtered_text"]):
+            return True
+    for r in rows:
+        raw = raw_text(r["event_id"])
+        if raw and nv in M.norm_text(raw):
+            return True
+    return False
+
+
+def _procedure_confirmed(conn, rows) -> bool:
+    """A procedure needs S1 evidence with exit code 0, or a user (S0) confirmation."""
+    for r in rows:
+        if r["trust"] == "S0" and r["role"] in ("user", "voice_user"):
+            return True
+        if r["trust"] == "S1" and r["role"] == "tool_result":
+            call = conn.execute("SELECT event_id FROM event_index WHERE stream_id=? AND role='tool_call' AND "
+                                "tool_call_id=? AND tool_call_id IS NOT NULL", (r["stream_id"], r["tool_call_id"])).fetchone() \
+                if r["tool_call_id"] else None
+            ids_ = [r["event_id"]] + ([call["event_id"]] if call else [])
+            q = ",".join("?" * len(ids_))
+            if conn.execute(f"SELECT 1 FROM command_run WHERE exit_code=0 AND event_id IN ({q})", ids_).fetchone():
+                return True
+    return False
+
+
+# ---------------------------------------------------------------------------------------------- main
+def apply_observation(conn, gi: GateInput, cfg) -> GateResult:
+    res = GateResult()
+    st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (gi.stream_id,)).fetchone()
+    if st is None:
+        raise ApiError("not_found", f"stream {gi.stream_id} not found", 404)
+    obs = sch.validate(gi.output)                                              # step 1 (SchemaError -> caller)
+    res.noop = obs.noop and not obs.items
+    res.gist = obs.stream_gist
+    now_dt = timeutil.now()
+    now = timeutil.iso(now_dt)
+    ns = st["namespace"]
+
+    for it in obs.items:
+        _apply_item(conn, gi, cfg, st, it, res, now_dt, now)
+
+    for tp in obs.tag_proposals:                                               # step 16 (proposals)
+        tagstore.propose(conn, tp.tag, tp.parent, tp.description)
+
+    if st["task_id"]:                                                          # step 18
+        for op in obs.ledger_ops:
+            _apply_op(conn, gi, st, op, res)
+
+    # step 19: stream cursor
+    conn.execute("UPDATE stream SET observed_seq=MAX(observed_seq, ?), unobserved_tokens=MAX(0, unobserved_tokens-?) "
+                 "WHERE stream_id=?", (gi.to_seq, max(gi.slice_tokens, 0), gi.stream_id))
+    if gi.upgrade:
+        conn.execute("UPDATE stream SET upgraded_seq=MAX(upgraded_seq, ?) WHERE stream_id=?", (gi.to_seq, gi.stream_id))
+    # step 21: gist is not an item
+    if obs.stream_gist.strip():
+        conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?,?)",
+                     (f"gist:{gi.stream_id}:{gi.to_seq}", obs.stream_gist.strip()[:300]))
+    return res
+
+
+def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: str) -> None:
+    ns = st["namespace"]
+    # ---- step 2: evidence mapping
+    ev_ids = [gi.slice_map.get(e) for e in it.evidence]
+    if any(e is None for e in ev_ids):
+        res.drop("evidence_unknown")
+        return
+    ev_ids = list(dict.fromkeys(ev_ids))
+    rows = _evidence_rows(conn, ev_ids)
+    if len(rows) != len(ev_ids):
+        res.drop("evidence_unknown")
+        return
+    # ---- step 3: type/subtype consistency (the subtype decides the type)
+    expected = sch.SUBTYPE_TYPE.get(it.subtype)
+    if expected is None:
+        res.drop("bad_subtype")
+        return
+    typ, sub = expected, it.subtype
+
+    # ---- step 5: trust computation (flagged-injection evidence never supports anything)
+    usable = [r for r in rows if "injection_suspect" not in (r["flags"] or "").split(",")]
+    if not usable:
+        res.drop("injection_only_evidence")
+        return
+    best = M.best_trust([r["trust"] for r in usable])
+    trust = best
+    tentative = it.tentative
+    importance = it.importance
+    if best == "S3":
+        if sub in S0_REQUIRED:
+            res.drop("s3_only_" + sub)
+            return
+        if sub != "world_fact":
+            sub, typ = "world_fact", "fact"
+        importance = min(importance, 0.5)
+        trust = "S3"
+    elif sub in S0_REQUIRED and best != "S0":
+        tentative, trust = True, "S2" if M.trust_rank(best) <= 2 else best
+    if sub == "procedure" and not _procedure_confirmed(conn, usable):
+        sub, typ, tentative = "lesson", "procedure", True
+        trust = best if trust != "S0" else trust
+    if sub in ("user_fact", "preference") and best == "S2":
+        tentative = True
+
+    # ---- step 6: verbatim check
+    verbatim, confidence = it.verbatim, {"S0": 0.85, "S1": 0.8, "S2": 0.7, "S3": 0.5}[trust]
+    if verbatim is not None:
+        if not _verbatim_ok(verbatim, usable, gi.raw_text):
+            verbatim = None
+            confidence = max(0.0, confidence - 0.2)
+            res.drop("verbatim_nulled")  # counted; the item itself is kept
+
+    # ---- step 7: dates
+    ev_time = max(timeutil.parse_iso(r["ts"]) for r in rows)
+    vf, vf_dt = _parse_date(it.valid_from)
+    rd, rd_dt = _parse_date(it.referenced_date)
+    if sub not in FUTURE_OK:
+        if vf_dt and vf_dt > ev_time + timedelta(days=365):
+            vf = None
+        if rd_dt and rd_dt > ev_time + timedelta(days=365):
+            rd = None
+
+    # ---- step 8: importance floor
+    if importance < 0.3 and not (typ == "personal" and (it.arousal or 0) >= 0.4):
+        res.drop("below_importance_floor")
+        return
+
+    # ---- step 9 (hash part): tombstones
+    h = M.text_hash(it.text)
+    if conn.execute("SELECT 1 FROM tombstone WHERE namespace=? AND rejected_hash=?", (ns, h)).fetchone():
+        res.drop("tombstone_hash")
+        return
+
+    # ---- step 10: exact dedupe -> reinforce
+    dup = conn.execute("SELECT mem_id FROM memory WHERE namespace=? AND text_hash=? AND status IN ('active','tentative') "
+                       "ORDER BY recorded_at LIMIT 1", (ns, h)).fetchone()
+    if dup:
+        M.reinforce(conn, dup["mem_id"], ev_ids)
+        if gi.upgrade:
+            conn.execute("UPDATE memory SET confidence=MAX(confidence, 0.85) WHERE mem_id=?", (dup["mem_id"],))
+        res.reinforced.append(dup["mem_id"])
+        return
+
+    # ---- step 11: entities
+    privacy = st["privacy"]
+    ent_pairs: list[tuple[str, str]] = []
+    by_name: dict[str, str] = {}
+    for e in it.entities:
+        eid = M.resolve_entity(conn, ns, e.name, e.kind, privacy=privacy)
+        if eid:
+            ent_pairs.append((eid, e.role))
+            by_name[M.norm_name(e.name)] = eid
+    # ---- step 12: slot key
+    subject_eid = None
+    if it.subject and it.predicate:
+        subject_eid = by_name.get(M.norm_name(it.subject)) or M.resolve_entity(conn, ns, it.subject, "concept",
+                                                                               privacy=privacy)
+        if subject_eid and not any(p[0] == subject_eid for p in ent_pairs):
+            ent_pairs.append((subject_eid, "subject"))
+    slot_key = M.make_slot_key(ns, subject_eid, it.predicate)
+    if slot_key and it.object:
+        tb = conn.execute("SELECT rejected_text FROM tombstone WHERE namespace=? AND slot_key=?", (ns, slot_key)).fetchall()
+        if any(M.norm_loose(it.object) in M.norm_loose(t["rejected_text"]) for t in tb):
+            res.drop("tombstone_slot")
+            return
+
+    # ---- step 13: conflict ladder
+    olds: list = []
+    for oid in it.supersedes:
+        mid = gi.obs_map.get(oid)
+        if mid:
+            row = M.get(conn, mid)
+            if row is not None and row["namespace"] == ns and row["status"] in ("active", "tentative", "disputed"):
+                olds.append(row)
+    if slot_key and it.object:
+        for row in conn.execute("SELECT * FROM memory WHERE slot_key=? AND status IN ('active','tentative') "
+                                "ORDER BY recorded_at", (slot_key,)).fetchall():
+            if row["object_text"] and M.norm_loose(row["object_text"]) != M.norm_loose(it.object) \
+                    and all(o["mem_id"] != row["mem_id"] for o in olds):
+                olds.append(row)
+    has_s0 = any(r["trust"] == "S0" for r in usable)
+    status = "tentative" if tentative else "active"
+    blocked_by: list = []
+    ok_to_supersede: list = []
+    for o in olds:
+        if M.trust_rank(trust) <= M.trust_rank(o["trust"]) or has_s0:
+            ok_to_supersede.append(o)
+        else:
+            blocked_by.append(o)
+    if blocked_by:
+        status = "disputed"
+
+    # ---- step 15/17: retention + bridge decided below; insert
+    mem_id = M.insert_item(
+        conn, namespace=ns, type=typ, subtype=sub, text=it.text, verbatim=verbatim, subject_entity_id=subject_eid,
+        predicate=it.predicate, object_text=it.object, slot_key=slot_key, importance=importance,
+        criticality=it.criticality, emotion_label=it.emotion_label, valence=it.valence, arousal=it.arousal,
+        sensitivity=it.sensitivity, closure_status=it.closure_status, confidence=confidence, trust=trust,
+        privacy=privacy, valid_from=vf, referenced_date=rd, status=status, stream_id=st["stream_id"],
+        task_id=st["task_id"], routine_id=st["routine_id"], project_id=st["project_id"],
+        source_module=st["module"], extractor=gi.extractor, cues=it.cues, run_id=gi.run_id, evidence=ev_ids,
+        entities=ent_pairs, tag_names=it.tags, recorded_at=now)
+    res.added.append(mem_id)
+    for o in ok_to_supersede:
+        M.supersede(conn, o["mem_id"], mem_id, valid_to=vf or now)
+        res.superseded.append(o["mem_id"])
+    if blocked_by:
+        M.add_review(conn, "conflict", [mem_id] + [o["mem_id"] for o in blocked_by],
+                     f"New lower-trust claim conflicts with existing item(s): {it.text[:160]}", gi.run_id)
+        res.disputed.append(mem_id)
+
+    # ---- upgrade-pass rule: a Gear-1 item contradicted in the same slot becomes disputed (handled by the ladder);
+    # ---- step 17: life bridge
+    if _bridge_eligible(cfg, st, it, sub, trust):
+        _bridge(conn, cfg, st, mem_id, it, typ, sub, importance, trust, ev_ids, confidence, gi, now, res)
+
+
+def _bridge_eligible(cfg, st, it, sub: str, trust: str) -> bool:
+    b = cfg.bridge
+    if not b.enabled or not it.about_user_life or sub not in BRIDGE_SUBTYPES or trust not in ("S0", "S2"):
+        return False
+    if b.per_module_overrides.get(st["module"]) is False:
+        return False
+    if st["kind"] not in b.source_kinds:
+        return False
+    for pat in b.source_namespaces_excluded:
+        if pat.endswith("/*"):
+            if st["namespace"] == pat[:-2] or st["namespace"].startswith(pat[:-1]):
+                return False
+        elif st["namespace"] == pat:
+            return False
+    return st["privacy"] != "private" and st["namespace"].split("/")[0] != "life"
+
+
+def _bridge(conn, cfg, st, mem_id, it, typ, sub, importance, trust, ev_ids, confidence, gi, now, res) -> None:
+    pairs = []
+    for e in it.entities:
+        eid = M.resolve_entity(conn, "life", e.name, e.kind, privacy="personal")
+        if eid:
+            pairs.append((eid, e.role))
+    copy_id = M.insert_item(
+        conn, namespace="life", type=typ, subtype=sub, text=it.text, verbatim=None, importance=importance,
+        criticality=it.criticality, emotion_label=it.emotion_label, valence=it.valence, arousal=it.arousal,
+        sensitivity=it.sensitivity, closure_status=it.closure_status, confidence=confidence, trust=trust,
+        privacy="personal", valid_from=it.valid_from and _parse_date(it.valid_from)[0], status="active",
+        stream_id=st["stream_id"], source_module=st["module"], bridged_from=mem_id, extractor=gi.extractor,
+        cues=it.cues, run_id=gi.run_id, evidence=ev_ids, entities=pairs, tag_names=it.tags, recorded_at=now)
+    res.bridged.append(copy_id)
+
+
+# ---------------------------------------------------------------------------------------------- ledger ops
+def _apply_op(conn, gi: GateInput, st, op, res: GateResult) -> None:
+    evs = [gi.slice_map.get(e) for e in op.evidence]
+    if any(e is None for e in evs):
+        res.drop("op_evidence_unknown")
+        return
+    rows = _evidence_rows(conn, list(dict.fromkeys(evs)))
+    usable = [r for r in rows if "injection_suspect" not in (r["flags"] or "").split(",")]
+    if not usable:
+        res.drop("op_injection_only")
+        return
+    best = M.best_trust([r["trust"] for r in usable])
+    if best == "S3":
+        res.drop("op_s3")
+        return
+    if op.op == "add_user_priority" and best != "S0":
+        res.drop("op_needs_s0")
+        return
+    if op.op == "set_task_status" and op.status in ("done", "abandoned") and M.trust_rank(best) > 1:
+        res.drop("op_status_needs_s0_s1")
+        return
+    d = {"op": op.op, "text": op.text, "step_id": op.step_id}
+    if op.op == "set_task_status":
+        d["status"] = {"planned": "planned", "in_progress": "in_progress", "blocked": "blocked", "done": "done",
+                       "abandoned": "abandoned"}.get(op.status or "", op.status)
+    try:
+        taskled.apply_op(conn, st["task_id"], {k: v for k, v in d.items() if v is not None}, actor="observer",
+                         trust=best, event_id=evs[0], run_id=gi.run_id)
+        res.ops_applied += 1
+    except ApiError:
+        res.drop("op_rejected")

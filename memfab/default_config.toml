@@ -30,8 +30,8 @@ observer_gear2_large = "qwen3.5:9b"
 gear1_num_ctx = 8192
 gear2_num_ctx = 16384
 gear1_threads = "auto"
-embedder = "bge-m3-int8"
-embed_dim = 1024
+embedder = "auto"
+embed_dim = 0
 reranker = "ms-marco-MiniLM-L-6-v2-int8"
 tokenizer = "qwen"
 
@@ -43,6 +43,16 @@ recent_obs_in_prompt = 20
 include_thinking = false
 buddy_trigger_turns = 6
 max_attempts_local = 2
+
+[worker]
+spawn = true
+idle_exit_sec = 300
+poll_sec = 2.0
+cpu_busy_pct = 85.0
+cpu_busy_sec = 30.0
+cpu_resume_pct = 60.0
+cpu_resume_sec = 60.0
+lease_idle_release_sec = 120
 
 [retrieval]
 rrf_k = 60
