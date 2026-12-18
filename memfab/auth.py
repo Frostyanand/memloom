@@ -135,7 +135,7 @@ def restrict_file_to_user(path: Path) -> None:
             import subprocess
 
             user = getpass.getuser()
-            subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(R,W)"],
+            subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
                            capture_output=True, check=False, timeout=15)
         else:
             os.chmod(path, 0o600)

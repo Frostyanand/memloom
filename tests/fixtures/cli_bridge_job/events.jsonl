@@ -1,0 +1,12 @@
+{"seq": 1, "ts": "2026-12-18T09:00:00.0000000Z", "kind": "started", "summary": "Started claude in workspace mode", "data": {"backend": "claude", "workspace": "C:\\Work\\My Project", "git_head_before": "a1b2c3d"}}
+{"seq": 2, "ts": "2026-12-18T09:00:01.0000000Z", "kind": "session", "summary": "Claude session init", "data": {"session_id": "s-1"}}
+{"seq": 3, "ts": "2026-12-18T09:00:02.0000000Z", "kind": "text_delta", "summary": "I'll start", "data": {"text": "I'll start "}}
+{"seq": 4, "ts": "2026-12-18T09:00:02.5000000Z", "kind": "text_delta", "summary": "by reading", "data": {"text": "by reading the file."}}
+{"seq": 5, "ts": "2026-12-18T09:00:03.0000000Z", "kind": "tool_call", "summary": "Tool: Read", "data": {"tool_name": "Read", "input": {"file_path": "src/app.py"}}}
+{"seq": 6, "ts": "2026-12-18T09:00:03.5000000Z", "kind": "tool_result", "summary": "Tool completed", "data": {"tool_use_id": "t1", "is_error": false}}
+{"seq": 7, "ts": "2026-12-18T09:00:04.0000000Z", "kind": "tool_call", "summary": "Tool: Edit", "data": {"tool_name": "Edit", "input": {"file_path": "src/app.py", "old_string": "a", "new_string": "b"}}}
+{"seq": 8, "ts": "2026-12-18T09:00:04.5000000Z", "kind": "tool_result", "summary": "Tool completed", "data": {"tool_use_id": "t2", "is_error": false}}
+{"seq": 9, "ts": "2026-12-18T09:00:05.0000000Z", "kind": "tool_call", "summary": "Tool: Bash", "data": {"tool_name": "Bash", "input": {"command": "pytest tests/test_app.py"}}}
+{"seq": 10, "ts": "2026-12-18T09:00:06.0000000Z", "kind": "tool_result", "summary": "Tool completed", "data": {"tool_use_id": "t3", "is_error": true}}
+{"seq": 11, "ts": "2026-12-18T09:00:07.0000000Z", "kind": "thinking", "summary": "Thinking...", "data": {"text": "the test failed"}}
+{"seq": 12, "ts": "2026-12-18T09:00:08.0000000Z", "kind": "completed", "summary": "Finished: completed (8s)", "data": {"status": "completed", "exit_code": 0, "result_text": "Done, edited src/app.py"}}

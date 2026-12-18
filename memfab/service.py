@@ -40,6 +40,7 @@ class MemoryService:
         self.registry = ClientRegistry(self.db, paths.clients_dir)
         self._lock = threading.Lock()
         self.db.write(blockstore.seed_initial)
+        self.tap = None
         self.first_run_tokens: dict[str, str] = {}
         if not self.db.query("SELECT 1 FROM api_client LIMIT 1"):
             self.first_run_tokens = self.registry.issue_defaults()

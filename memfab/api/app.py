@@ -26,11 +26,19 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         app.state.svc = svc
         app.state.stop_event = asyncio.Event()
         task = asyncio.create_task(_maintenance(svc, app.state.stop_event))
+        tap_task = None
+        if svc.paths.fabric_root is not None and svc.cfg.core.enabled is not None:
+            from memfab.taps.cli_bridge import CliBridgeTap
+
+            svc.tap = CliBridgeTap(svc, svc.paths.fabric_root / "workspaces" / "cli-bridge" / "jobs")
+            tap_task = asyncio.create_task(_tap_loop(svc, app.state.stop_event))
         try:
             yield
         finally:
             app.state.stop_event.set()
             task.cancel()
+            if tap_task:
+                tap_task.cancel()
             svc.close()
 
     app = FastAPI(title="Jarvis Memory Fabric", version=__version__, lifespan=lifespan)
@@ -218,6 +226,11 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         svc_of(request).registry.revoke(client_id)
         return {"ok": True}
 
+    @app.get("/v1/admin/tap")
+    def tap_status(request: Request, c: Client = Depends(admin)):
+        tap = getattr(svc_of(request), "tap", None)
+        return tap.status() if tap else {"enabled": False}
+
     @app.post("/v1/admin/backup")
     def backup(request: Request, c: Client = Depends(admin)):
         return {"path": str(svc_of(request).backup())}
@@ -245,6 +258,19 @@ def _metric_name(request: Request) -> str:
     if p == "/v1/context":
         return "context_http"
     return "other"
+
+
+async def _tap_loop(svc: MemoryService, stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    while not stop.is_set():
+        try:
+            await asyncio.sleep(2.0)
+            await loop.run_in_executor(None, svc.tap.scan_once)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            import logging
+            logging.getLogger("memfab.tap").exception("tap scan failed")
 
 
 async def _maintenance(svc: MemoryService, stop: asyncio.Event) -> None:

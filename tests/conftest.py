@@ -107,3 +107,48 @@ def http(tmp_path):
     h = Http(tmp_path)
     yield h
     h.close()
+
+
+# ----------------------------------------------------------------- live server (real socket)
+import socket  # noqa: E402
+import threading  # noqa: E402
+import time as _time  # noqa: E402
+
+import uvicorn  # noqa: E402
+
+
+class Live:
+    def __init__(self, tmp: Path):
+        mod = tmp / "mod"
+        mod.mkdir(exist_ok=True)
+        self.workspace = tmp / "ws"
+        p = _paths.resolve(module_dir=mod, env={}, workspace_override=str(self.workspace))
+        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush"})
+        self.svc = MemoryService(p, cfg)
+        self.app = create_app(self.svc)
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.port = s.getsockname()[1]
+        s.close()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="error"))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
+                break
+            except OSError:
+                _time.sleep(0.05)
+        self.tokens = dict(self.svc.first_run_tokens)
+
+    def stop(self):
+        self.server.should_exit = True
+        self.thread.join(timeout=10)
+
+
+@pytest.fixture
+def live(tmp_path):
+    lv = Live(tmp_path)
+    yield lv
+    lv.stop()
