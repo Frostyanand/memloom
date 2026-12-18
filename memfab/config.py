@@ -76,6 +76,7 @@ class Models(_S):
     observer_gear1: str = "qwen3.5:2b"
     observer_gear2: str = "qwen3.5:4b"
     observer_gear2_large: str = "qwen3.5:9b"
+    sleep_gear2: str = ""          # empty = the Gear-2 observer model
     gear1_num_ctx: int = 8192
     gear2_num_ctx: int = 16384
     gear1_threads: str | int = "auto"
@@ -149,6 +150,16 @@ class Sleep(_S):
     max_invalidation_ratio: float = 0.15
     circuit_breaker_errors: int = 3
     corroboration_sessions: int = 2
+    enabled: bool = True
+    auto_start: bool = True
+    dedupe_cosine: float = 0.85
+    max_units_per_job: int = 30
+    fidelity_sample_pct: float = 2.0
+    views_auto_apply: bool = False
+    backup_keep_daily: int = 7
+    backup_keep_weekly: int = 4
+    backup_keep_monthly: int = 12
+    raw_compress_after_days: int = 90
 
 
 class Buddy(_S):

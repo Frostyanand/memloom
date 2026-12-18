@@ -51,6 +51,49 @@ def cmd_migrate(args) -> int:
     return 0
 
 
+def _api_call(args, method: str, path: str, body=None) -> dict:
+    import httpx
+
+    p, cfg = _paths_cfg(args)
+    tok = (p.clients_dir / "ui.token").read_text(encoding="utf-8").strip()
+    r = httpx.request(method, f"http://127.0.0.1:{cfg.server.port}{path}", json=body, timeout=60,
+                      headers={"Authorization": f"Bearer {tok}"})
+    r.raise_for_status()
+    return r.json()
+
+
+def cmd_sleep(args) -> int:
+    import json as _json
+
+    if args.action == "status":
+        print(_json.dumps(_api_call(args, "GET", "/v1/admin/sleep/status"), indent=2))
+    elif args.action == "run":
+        print(_json.dumps(_api_call(args, "POST", "/v1/admin/sleep/run", {"jobs": args.jobs.split(",") if args.jobs else None}), indent=2))
+    elif args.action == "runs":
+        for r in _api_call(args, "GET", "/v1/admin/runs")["runs"]:
+            print(r["run_id"], r["status"], r["started_at"], r.get("abort_reason") or "")
+    elif args.action == "revert":
+        print(_json.dumps(_api_call(args, "POST", f"/v1/admin/runs/{args.run_id}/revert"), indent=2))
+    return 0
+
+
+def cmd_sim(args) -> int:
+    """memfab sim advance --days N : offline time travel on this workspace (use a copy)."""
+    import json as _json
+
+    from memfab.service import MemoryService
+    from memfab.sleep import sim
+
+    p, cfg = _paths_cfg(args)
+    svc = MemoryService(p, cfg)
+    try:
+        res = sim.advance(svc, args.days, jobs=args.jobs.split(",") if args.jobs else None)
+        print(_json.dumps([{k: v for k, v in r.items() if k != "stats"} for r in res], indent=2))
+    finally:
+        svc.close()
+    return 0
+
+
 def cmd_backup(args) -> int:
     from memfab.service import MemoryService
 
@@ -263,6 +306,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("migrate").set_defaults(fn=cmd_migrate)
     sub.add_parser("setup").set_defaults(fn=cmd_setup)
     sub.add_parser("backup").set_defaults(fn=cmd_backup)
+    sl = sub.add_parser("sleep"); sl.add_argument("action", choices=["status", "run", "runs", "revert"])
+    sl.add_argument("run_id", nargs="?"); sl.add_argument("--jobs"); sl.set_defaults(fn=cmd_sleep)
+    sm = sub.add_parser("sim"); sm.add_argument("action", choices=["advance"]); sm.add_argument("--days", type=int, required=True)
+    sm.add_argument("--jobs"); sm.set_defaults(fn=cmd_sim)
     d = sub.add_parser("doctor"); d.add_argument("--json", action="store_true"); d.set_defaults(fn=cmd_doctor)
     c = sub.add_parser("client"); c.add_argument("action", choices=["issue", "revoke", "list"])
     c.add_argument("client_id", nargs="?"); c.add_argument("--read"); c.add_argument("--write")

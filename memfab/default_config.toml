@@ -24,7 +24,7 @@ fallback_slug = "chat"
 upgrade_on_cloud = false
 timeout_sec = 120
 enabled = true
-allowed_job_kinds = ["reflect_project", "conflict_adjudicate", "rederive_audit", "dead_letter", "eval_judge"]
+allowed_job_kinds = ["reflect_project", "conflict_adjudicate", "rederive_audit", "dead_letter", "eval_judge", "sleep_conflicts", "sleep_reflect"]
 
 [gear2]
 idle_hold_sec = 120
@@ -111,6 +111,16 @@ idle_minutes = 10
 max_invalidation_ratio = 0.15
 circuit_breaker_errors = 3
 corroboration_sessions = 2
+enabled = true
+auto_start = true
+dedupe_cosine = 0.85
+max_units_per_job = 30
+fidelity_sample_pct = 2.0
+views_auto_apply = false
+backup_keep_daily = 7
+backup_keep_weekly = 4
+backup_keep_monthly = 12
+raw_compress_after_days = 90
 
 [buddy]
 hot_sessions = 10

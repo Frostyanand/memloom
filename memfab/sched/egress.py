@@ -92,6 +92,26 @@ class EgressGuard:
         self._log({"job_id": job_id, "kind": kind, "bytes": size, "sha256": sha, "decision": "allow", "reason": ""})
         return {"sha256": sha, "bytes": size}
 
+    def _sleep_rules(self, info: dict) -> None:
+        """Sleep units (plan 16.4) have no stream: every item and every evidence event must be normal privacy and the
+        items must live in a development namespace (personal, buddy and life memory never leaves the device)."""
+        mem_ids = list(info.get("mem_ids") or [])
+        if not mem_ids:
+            raise EgressDenied("sleep_unit_without_items")
+        q = ",".join("?" * len(mem_ids))
+        rows = self.db.query(f"SELECT privacy, namespace FROM memory WHERE mem_id IN ({q})", tuple(mem_ids))
+        if len(rows) != len(mem_ids):
+            raise EgressDenied("sleep_item_missing")
+        for r in rows:
+            if r["privacy"] != "normal":
+                raise EgressDenied("memory_privacy_not_normal")
+            if r["namespace"].split("/")[0] != "dev":
+                raise EgressDenied("namespace_not_cloud_eligible")
+        bad = self.db.query(f"SELECT 1 FROM provenance p JOIN event_index e ON e.event_id=p.event_id WHERE p.mem_id IN ({q}) "
+                            "AND e.privacy<>'normal' LIMIT 1", tuple(mem_ids))
+        if bad:
+            raise EgressDenied("event_privacy_not_normal")
+
     def _rules(self, job_id: str, messages: list[dict], sha: str, expected_sha: str | None) -> None:
         job = self.db.query_one("SELECT * FROM job WHERE job_id=?", (job_id,))
         if job is None:
@@ -108,6 +128,12 @@ class EgressGuard:
         info = json.loads(meta["v"])
         if info.get("msg_sha") not in (None, sha):
             raise EgressDenied("payload_differs_from_prepared_slice")
+        if info.get("sleep"):
+            self._sleep_rules(info)
+            text = "\n".join(str(m.get("content", "")) for m in messages)
+            if secrets.has_secret(text):
+                raise EgressDenied("raw_secret_pattern")
+            return
         ev_ids = list((info.get("ids") or {}).values())
         if ev_ids:
             q = ",".join("?" * len(ev_ids))

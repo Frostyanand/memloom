@@ -817,8 +817,8 @@ def test_pre_fuzz_100_random_preemptions_no_dup_no_loss(lv):
     lv.svc.scheduler.state.update(gears=[1], pause=False)
     w = Worker(api, cc.CoreClient(core.url), lv.svc.cfg, llm_factory=OllamaClient, gears=(1,))
     _run_all(w, 400)
-    jobs = lv.svc.db.query("SELECT status, attempts FROM job")
-    assert len(jobs) == N and all(j["status"] == "done" for j in jobs)
+    jobs = lv.svc.db.query("SELECT kind, status, attempts, dedupe_key FROM job")
+    assert len(jobs) == N and all(j["status"] == "done" for j in jobs), [(j["kind"], j["dedupe_key"]) for j in jobs if j["kind"] != "observe"]
     assert all(j["attempts"] == 0 for j in jobs)                                 # pre-emption never costs an attempt
     texts = [r["text"] for r in lv.svc.db.query("SELECT text FROM memory")]
     assert len(texts) == N and len(set(texts)) == N                              # 0 duplicated, 0 lost items

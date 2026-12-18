@@ -24,6 +24,7 @@ class RawStore:
         self._lock = threading.Lock()
         self._handles: OrderedDict[str, object] = OrderedDict()
         self._max_open = max_open
+        self._zcache: dict = {}
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -66,10 +67,78 @@ class RawStore:
                 os.fsync(h.fileno())
         return offset, len(data)
 
+    # ---------------------------------------------------------------- compression (sleep_backup, plan 16.4 job 14)
+    def compress(self, rel: str) -> bool:
+        """JSONL -> `<file>.zst` (one independent zstd frame per line) + `<file>.idx` (offset -> frame), then drop the
+        plain file. Offsets recorded in `event_index` stay valid. Verified before the original is removed."""
+        p = self.abs(rel)
+        z, idx = p.with_name(p.name + ".zst"), p.with_name(p.name + ".idx")
+        if not p.exists() or p.stat().st_size == 0:
+            return False
+        with self._lock:
+            h = self._handles.pop(rel, None)
+            if h:
+                h.close()
+        with open(p, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                return False                                    # torn tail: repair first, compress later
+        c = zstd.ZstdCompressor(level=9)
+        entries: list[list[int]] = []
+        tmp = z.with_suffix(".tmp")
+        sha = hashlib.sha256()
+        off = zoff = 0
+        with open(p, "rb") as f, open(tmp, "wb") as out:
+            for line in f:
+                sha.update(line)
+                frame = c.compress(line)
+                out.write(frame)
+                entries.append([off, len(line), zoff, len(frame)])
+                off, zoff = off + len(line), zoff + len(frame)
+            out.flush()
+            os.fsync(out.fileno())
+        d, chk = zstd.ZstdDecompressor(), hashlib.sha256()
+        data = tmp.read_bytes()
+        for _o, _l, zo, zl in entries:
+            chk.update(d.decompress(data[zo:zo + zl]))
+        if chk.hexdigest() != sha.hexdigest():
+            tmp.unlink(missing_ok=True)
+            return False
+        idx.write_text(json.dumps(entries), encoding="utf-8")
+        os.replace(tmp, z)
+        p.unlink()
+        self._zcache.pop(rel, None)
+        return True
+
+    def _zindex(self, rel: str):
+        got = self._zcache.get(rel)
+        if got is None:
+            p = self.abs(rel)
+            idx = p.with_name(p.name + ".idx")
+            if not idx.exists() or not p.with_name(p.name + ".zst").exists():
+                return None
+            entries = json.loads(idx.read_text(encoding="utf-8"))
+            got = ({e[0]: e for e in entries}, entries)
+            self._zcache[rel] = got
+        return got
+
+    def _zread(self, rel: str, entry: list[int]) -> bytes:
+        p = self.abs(rel)
+        with open(p.with_name(p.name + ".zst"), "rb") as f:
+            f.seek(entry[2])
+            return zstd.ZstdDecompressor().decompress(f.read(entry[3]))
+
     def read_at(self, rel: str, offset: int, length: int) -> dict | None:
         p = self.abs(rel)
         if not p.exists():
-            return None
+            z = self._zindex(rel)
+            e = z[0].get(offset) if z else None
+            if e is None:
+                return None
+            try:
+                return json.loads(self._zread(rel, e).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return None
         with open(p, "rb") as f:
             f.seek(offset)
             raw = f.read(length)
@@ -82,6 +151,14 @@ class RawStore:
         """Yield (offset, length, record|None) for each complete line starting at start_offset."""
         p = self.abs(rel)
         if not p.exists():
+            z = self._zindex(rel)
+            for e in (z[1] if z else []):
+                if e[0] >= start_offset:
+                    try:
+                        rec = json.loads(self._zread(rel, e).decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        rec = None
+                    yield e[0], e[1], rec
             return
         with open(p, "rb") as f:
             f.seek(start_offset)

@@ -56,6 +56,8 @@ class MemoryService:
         self.runtime = (CoreClient(cfg.core.url) if (cfg.core.enabled and not cfg.core.ollama_url)
                         else LocalRuntime(cfg.core.ollama_url))
         self.observer = ObserverService(self)
+        from memfab.sleep.engine import SleepEngine
+        self.sleep = SleepEngine(self)
         from memfab.sched.egress import EgressGuard
         self.egress = EgressGuard(self.db, paths.logs_dir / "egress.log")
         self.retriever = Retriever(self)
@@ -122,7 +124,7 @@ class MemoryService:
             gear = 2 if (2 in ok and big and job["min_gear"] <= 2) else min(ok)
         else:
             gear = max(ok)
-        work = self.observer.prepare(job, gear)
+        work = self.sleep.prepare(job, gear) if job["kind"].startswith("sleep_") else self.observer.prepare(job, gear)
         self.scheduler.note_job_gear(job["job_id"], job["kind"], gear)
         return {"job": {"job_id": job["job_id"], "kind": job["kind"], "priority": job["priority"]}, "work": work,
                 "pause": False}
@@ -130,15 +132,22 @@ class MemoryService:
     def apply_observation(self, body: dict) -> dict:
         jid, gear = body.get("job_id"), int(body.get("gear") or 1)
         try:
-            summary = self.observer.apply(jid, gear, body.get("output") or {}, body.get("extractor") or "observer:unknown")
+            row = self.db.query_one("SELECT kind FROM job WHERE job_id=?", (jid,))
+            engine = self.sleep if (row and row["kind"].startswith("sleep_")) else self.observer
+            summary = engine.apply(jid, gear, body.get("output") or {}, body.get("extractor") or "observer:unknown")
             return {"ok": True, "summary": summary}
         except obs_schema.SchemaError as e:
             st = self.observer.fail(jid, f"schema: {e}", gear=gear, kind="schema")
             return {"ok": False, "error": f"schema: {str(e)[:300]}", "status": st["status"]}
 
     def job_fail(self, job_id: str, body: dict) -> dict:
-        return self.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
-                                  kind=body.get("kind") or "error")
+        res = self.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
+                                 kind=body.get("kind") or "error")
+        if (body.get("kind") or "error") in ("error", "schema", "timeout"):
+            row = self.db.query_one("SELECT kind FROM job WHERE job_id=?", (job_id,))
+            if row and row["kind"].startswith("sleep_"):
+                self.sleep.note_error(job_id)
+        return res
 
     def egress_check(self, body: dict) -> dict:
         """Worker -> API: approve (or deny) a Gear-3 payload. Denials are logged and returned, never raised."""

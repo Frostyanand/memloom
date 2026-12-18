@@ -316,6 +316,23 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
     def backup(request: Request, c: Client = Depends(admin)):
         return {"path": str(svc_of(request).backup())}
 
+    @app.get("/v1/admin/sleep/status")
+    def sleep_status(request: Request, c: Client = Depends(admin)):
+        return svc_of(request).sleep.status()
+
+    @app.post("/v1/admin/sleep/run")
+    def sleep_run(request: Request, body: dict | None = None, c: Client = Depends(admin)):
+        body = body or {}
+        return {"run_id": svc_of(request).sleep.start(jobs=body.get("jobs"), backup=bool(body.get("backup", True)))}
+
+    @app.get("/v1/admin/runs")
+    def list_runs(request: Request, limit: int = 30, c: Client = Depends(admin)):
+        return {"runs": svc_of(request).sleep.runs(limit)}
+
+    @app.post("/v1/admin/runs/{run_id}/revert")
+    def revert_run(run_id: str, request: Request, c: Client = Depends(admin)):
+        return svc_of(request).sleep.revert(run_id)
+
     @app.post("/v1/admin/views/render")
     def views(request: Request, c: Client = Depends(admin)):
         return {"files": svc_of(request).render_views()}

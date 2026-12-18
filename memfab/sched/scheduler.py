@@ -193,6 +193,16 @@ class Scheduler:
             self._night_enq_at = now
             svc.db.write(lambda c: triggers.nightly_upgrades(c, cfg))
 
+        # ---- the nightly sleep run: start inside the night window, then advance it every tick (plan 16.1)
+        try:
+            if snap is not None and snap.in_night:
+                from memfab.sleep.engine import night_deadline
+
+                svc.sleep.maybe_start(in_night=True, deadline=night_deadline(self._local_now(), cfg.sleep.night_window))
+            svc.sleep.tick()
+        except Exception:      # noqa: BLE001  a sleep failure must never stop capture, retrieval or the other gears
+            log.exception("sleep tick failed")
+
         cloud_kinds = list(cfg.cloud.allowed_job_kinds) + (["upgrade"] if cfg.cloud.upgrade_on_cloud else [])
         runnable = any(any(row["min_gear"] <= g <= row["max_gear"] and (g != 3 or jobs.gear3_eligible(row, cloud_kinds))
                            for g in gears)

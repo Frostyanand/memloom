@@ -125,7 +125,8 @@ class Live:
         mod.mkdir(exist_ok=True)
         self.workspace = tmp / "ws"
         p = _paths.resolve(module_dir=mod, env={}, workspace_override=str(self.workspace))
-        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush"})
+        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", "MEMFAB_SLEEP__AUTO_START": "false",
+                                                       "MEMFAB_SLEEP__NIGHT_WINDOW": "none"})
         self.svc = MemoryService(p, cfg)
         self.app = create_app(self.svc)
         s = socket.socket()

@@ -36,7 +36,7 @@ class Server:
         env.pop("MEMFAB_SERVER__DURABILITY", None)  # default = fsync
         self.proc = subprocess.Popen([sys.executable, "-m", "memfab.cli", "serve", "--port", str(self.port)],
                                      cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(200):
+        for _ in range(1200):                          # 2 min: a loaded laptop (suite + live runs) can take 20+ s
             try:
                 c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
                 c.request("GET", "/health")
