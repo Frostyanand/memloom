@@ -2,7 +2,7 @@
 
 A standalone memory service. Any module or agent connects over local HTTP (`127.0.0.1:11442`) or MCP (stdio) to log events and get back task/file/command/error state and token-budgeted context packets. It runs with or without the Jarvis Core.
 
-Status: Phase 0 and Phase 1 of `docs/IMPLEMENTATION_PLAN.md` (lossless capture, deterministic ledgers, raw recall). Phases 2-7 are not built yet. See `docs/IMPLEMENTATION_LOG.md`.
+Status: Phases 0-2 of `docs/IMPLEMENTATION_PLAN.md` (lossless capture, deterministic ledgers, Observer pipeline with a validation gate, memory items, hybrid recall, explicit memory operations, read-only UI, evaluation harness). Phases 3-7 are not built yet. See `docs/IMPLEMENTATION_LOG.md` and `docs/VERIFICATION_LOG.md` (what was measured and what could not be).
 
 ## Run
 
@@ -11,7 +11,8 @@ SETUP.bat      # creates .venv with uv, migrates the DB, issues client tokens
 START.bat      # starts the API
 CHECK.bat      # doctor
 STOP.bat       # graceful stop
-MCP_SERVER.bat # stdio MCP server (14 mem_* tools)
+MCP_SERVER.bat # stdio MCP server (17 mem_* tools)
+MEMORY_UI.bat  # one-time login code -> owner UI at http://127.0.0.1:11442/ui/
 RUN_TESTS.bat  # pytest
 ```
 
@@ -23,6 +24,7 @@ Inside the Jarvis fabric (a `core/` folder two levels up) it uses `core/toolchai
 * Python: `clients/python/memfab_client` (stdlib only, non-blocking `log`, spools while the API is down).
 * C#: `clients/csharp/MemFabClient.cs` (single file, .NET 4 csc).
 * MCP: `MCP_SERVER.bat`.
+* Claude Code: `clients/python/hooks/claude_code_hook.py` (+ `settings.example.json`) logs a session and writes `MEMORY_CONTEXT.md` on start.
 * Onboarding a module: `docs/MODULE_ONBOARDING.md`.
 
 ## Guarantees
@@ -30,6 +32,17 @@ Inside the Jarvis fabric (a `core/` folder two levels up) it uses `core/toolchai
 * Append-only raw log (fsync) is the source of truth; the SQLite index can be rebuilt from it.
 * Secrets are redacted before anything is written; tokens are per client with namespace scopes.
 * Loopback only.
+
+## Evaluate
+
+```
+uv run memfab eval run            # all suites, report in <workspace>/eval/results/<stamp>/report.md
+uv run memfab eval run QA ABS     # selected suites; LAT takes --scale 100000 for the gate
+uv run memfab eval bakeoff hash <model-folder-name>   # embedder comparison
+```
+
+The suites run the real write and read paths against generated gold. EXT (Observer quality) and the judged half of CR
+need a model and are skipped until one is installed.
 
 ## Test
 

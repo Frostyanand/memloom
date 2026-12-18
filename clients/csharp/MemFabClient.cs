@@ -260,6 +260,26 @@ namespace JarvisMemory
             return Request("GET", "/v1/memories/" + id + "?depth=" + (depth ?? "item"), null, TimeoutMs);
         }
 
+        public Dictionary<string, object> Remember(string ns, string subtype, string text, string origin)
+        {
+            var b = new Dictionary<string, object> { { "namespace", ns }, { "subtype", subtype }, { "text", text } };
+            if (origin != null) b["origin"] = origin;
+            return Request("POST", "/v1/memories", b, TimeoutMs);
+        }
+
+        public Dictionary<string, object> Correct(string id, string newText, string reason)
+        {
+            var b = new Dictionary<string, object> { { "new_text", newText } };
+            if (reason != null) b["reason"] = reason;
+            return Request("POST", "/v1/memories/" + id + "/correct", b, TimeoutMs);
+        }
+
+        public Dictionary<string, object> Feedback(List<string> used)
+        {
+            var b = new Dictionary<string, object> { { "used", used ?? new List<string>() }, { "intent", "recall" } };
+            return Request("POST", "/v1/feedback", b, TimeoutMs);
+        }
+
         // ------------------------------------------------------------------ tasks & routines
         public Dictionary<string, object> CreateTask(string ns, string title, string taskId)
         {

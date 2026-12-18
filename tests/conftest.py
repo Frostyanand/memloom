@@ -81,11 +81,11 @@ from memfab.service import MemoryService  # noqa: E402
 
 
 class Http:
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, env: dict | None = None):
         mod = tmp / "mod"
         mod.mkdir()
         p = _paths.resolve(module_dir=mod, env={}, workspace_override=str(tmp / "ws"))
-        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush"})
+        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", **(env or {})})
         self.svc = MemoryService(p, cfg)
         self.app = create_app(self.svc)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")

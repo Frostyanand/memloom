@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 
@@ -14,8 +15,24 @@ from memfab.embed.index import SqliteVecIndex, bucket_of
 from memfab.store import memory as M
 
 log = logging.getLogger("memfab.embed")
-TOMBSTONE_COS = 0.90
+TOMBSTONE_COS = 0.90          # defaults; the embedder may override (Embedder.tomb_cos / dup_cos)
 NEARDUP_COS = 0.92
+_WORD = re.compile(r"[a-z0-9]+")
+_FILL = frozenset("a an the and or of to in on for is it was were are be been with at by from as that this because "
+                  "decided use used using project we lets let s go".split())
+
+
+def _content(text: str) -> set[str]:
+    return {w for w in _WORD.findall((text or "").lower()) if w not in _FILL and len(w) > 1}
+
+
+def restates(dup: str, canon: str) -> bool:
+    """Lexical guard for non-semantic embedders: `dup` adds nothing to `canon` (every content word of the newer text is
+    already in the older one) and they are of comparable size (Jaccard >= 0.45). A text that differs in any word of
+    its own - another number, tool or name - is a *different* statement (an update!), never a duplicate, and a more
+    specific newer text is never swallowed by a vaguer older one."""
+    x, y = _content(dup), _content(canon)
+    return bool(x) and x <= y and len(x & y) / len(x | y) >= 0.45
 
 
 class EmbedPipeline:
@@ -151,7 +168,9 @@ class EmbedPipeline:
 
     def _tombstone_check(self, conn, r, v) -> bool:
         for t in conn.execute("SELECT * FROM tombstone WHERE namespace=?", (r["namespace"],)).fetchall():
-            if float(np.dot(v, self._tomb_vec(t))) >= TOMBSTONE_COS:
+            if float(np.dot(v, self._tomb_vec(t))) >= self.embedder.tomb_cos and (
+                    not self.embedder.lexical_guard or restates(r["text"], t["rejected_text"])
+                    or restates(t["rejected_text"], r["text"])):
                 M.set_status(conn, r["mem_id"], "tombstoned")
                 self.index.remove(conn, r["rid"])
                 conn.execute("UPDATE embedding_meta SET in_index=0 WHERE mem_id=?", (r["mem_id"],))
@@ -159,10 +178,10 @@ class EmbedPipeline:
         return False
 
     def _neardup_check(self, conn, r, v) -> bool:
-        hits = self.index.search(conn, v, 8, [bucket_of(r["namespace"])])
+        hits = self.index.search(conn, v, 48, [bucket_of(r["namespace"])])   # bucket = namespace root: look wide, filter below
         mine = {x["entity_id"] for x in conn.execute("SELECT entity_id FROM mem_entity WHERE mem_id=?", (r["mem_id"],))}
         for rid, cos in hits:
-            if rid == r["rid"] or cos < NEARDUP_COS:
+            if rid == r["rid"] or cos < self.embedder.dup_cos:
                 continue
             o = conn.execute("SELECT * FROM memory WHERE rowid=?", (rid,)).fetchone()
             if (o is None or o["namespace"] != r["namespace"] or o["subtype"] != r["subtype"]
@@ -174,6 +193,8 @@ class EmbedPipeline:
                 continue
             o_is_canon = (o["recorded_at"], o["mem_id"]) <= (r["recorded_at"], r["mem_id"])
             canon, dup = (o, r) if o_is_canon else (r, o)
+            if self.embedder.lexical_guard and not restates(dup["text"], canon["text"]):
+                continue                                  # sibling fact / update with the same sentence shape
             dup_rowid = r["rid"] if o_is_canon else rid
             evs = [x["event_id"] for x in conn.execute("SELECT event_id FROM provenance WHERE mem_id=?", (dup["mem_id"],))]
             M.reinforce(conn, canon["mem_id"], evs)

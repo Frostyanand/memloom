@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from memfab import tokens
 
 
+# the trimming loop re-measures unchanged sections on every iteration; identical text -> cached count
+_count = lru_cache(maxsize=8192)(tokens.count)
 _REF = re.compile(r"\((?:m|ev):[0-9A-Za-z]{4,12}\)\s*$")
 
 
@@ -43,7 +46,7 @@ def assemble(sections: list[Section], budget: int, margin: float = 0.10) -> tupl
     dropped: dict[int, list[str]] = {i: [] for i in kept}
 
     def total() -> int:
-        return sum(tokens.count(render_section(s, kept[i])) for i, s in enumerate(sections)
+        return sum(_count(render_section(s, kept[i])) for i, s in enumerate(sections)
                    if kept[i]) + _more_cost(dropped)
 
     guard = 0

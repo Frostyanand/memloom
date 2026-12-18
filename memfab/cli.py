@@ -127,8 +127,98 @@ def cmd_setup(args) -> int:
 
 
 def cmd_ui_code(args) -> int:
-    print("UI is not available yet (Phase 2/6).", file=sys.stderr)
-    return 2
+    """Print a one-time login URL for the owner UI (code valid 60 s, single use). Opens only the DB, not the service."""
+    from memfab.api import ui as uimod
+    from memfab.store import db as dbm
+
+    p, cfg = _paths_cfg(args)
+    if not p.memory_db.exists():
+        print("error: no memory database yet; start the service once (START.bat)", file=sys.stderr)
+        return 2
+    db = dbm.Database(p.memory_db, load_vec=False)
+    try:
+        code = db.write(uimod.issue_code)
+    finally:
+        db.close()
+    port = getattr(args, "port", None) or cfg.server.port
+    url = f"http://127.0.0.1:{port}/ui/login?code={code}"
+    print(url)
+    if getattr(args, "open", False):
+        import webbrowser
+        webbrowser.open(url)
+    return 0
+
+
+def cmd_eval(args) -> int:
+    """`memfab eval run [SUITE ...]`: measure the real read/write paths against generated gold (plan 25.2)."""
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    p, cfg = _paths_cfg(args)
+    sys.path.insert(0, str(p.module_dir))
+    try:
+        from evals import runner
+    except ImportError as e:
+        print(f"error: evaluation harness not found next to the module ({e})", file=sys.stderr)
+        return 2
+    suites = runner.ALL if not args.suites or args.suites == ["all"] else [s.upper() for s in args.suites]
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir = p.workspace / "eval" / "results" / stamp
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="memfab-eval-") as td:
+        results = runner.run(suites, Path(td), seed=args.seed, n_projects=args.projects, scale=args.scale,
+                             embedder=args.embedder)
+    from memfab.embed.base import load_embedder
+    emb, note = load_embedder(args.embedder if args.embedder != "auto" else cfg.models.embedder, p.models_dir)
+    header = f"embedder: `{emb.model_id}`" + (f" - {note}" if note else "")
+    (out_dir / "results.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    (out_dir / "report.md").write_text(runner.report_md(results, seed=args.seed, header=header), encoding="utf-8")
+    try:
+        rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=p.module_dir, capture_output=True, text=True,
+                             timeout=5).stdout.strip() or None
+    except Exception:                                  # noqa: BLE001
+        rev = None
+    if p.memory_db.exists():
+        from memfab import ids as idsmod, timeutil
+        from memfab.store import db as dbm
+
+        db = dbm.Database(p.memory_db, load_vec=False)
+        try:
+            def _w(c):
+                for name, r in results.items():
+                    if name.startswith("_") or r.get("passed") is None and r.get("skipped"):
+                        continue
+                    c.execute("INSERT INTO eval_result(eval_id, suite, run_at, metrics_json, passed, git_rev, config_hash) "
+                              "VALUES (?,?,?,?,?,?,?)", (idsmod.new_id("evr"), name, timeutil.now_iso(),
+                                                         json.dumps(r.get("metrics"), default=str), int(bool(r.get("passed"))),
+                                                         rev, None))
+            db.write(_w)
+        finally:
+            db.close()
+    print(f"report: {out_dir / 'report.md'}")
+    failed = [k for k, v in results.items() if not k.startswith("_") and v.get("passed") is False]
+    print("FAILED: " + ", ".join(failed) if failed else "all gated suites passed")
+    return 1 if failed else 0
+
+
+def cmd_bakeoff(args) -> int:
+    import json
+    import tempfile
+    from pathlib import Path
+
+    p, cfg = _paths_cfg(args)
+    sys.path.insert(0, str(p.module_dir))
+    from evals import runner
+
+    with tempfile.TemporaryDirectory(prefix="memfab-bake-") as td:
+        rows = runner.bakeoff(args.embedders, Path(td), seed=args.seed, n_projects=args.projects)
+    out = p.workspace / "eval" / "results" / f"bakeoff-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    print(f"results: {out}")
+    return 0
 
 
 def cmd_tap(args) -> int:
@@ -150,7 +240,24 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("client_id", nargs="?"); c.add_argument("--read"); c.add_argument("--write")
     c.add_argument("--user-facing", action="store_true"); c.set_defaults(fn=cmd_client)
     v = sub.add_parser("views"); v.add_argument("action", choices=["render"]); v.set_defaults(fn=cmd_views)
-    sub.add_parser("ui-code").set_defaults(fn=cmd_ui_code)
+    ev = sub.add_parser("eval")
+    ev_sub = ev.add_subparsers(dest="eval_cmd", required=True)
+    er = ev_sub.add_parser("run")
+    er.add_argument("suites", nargs="*", help="QA KU ABS DEDUP VERB ACL XM RT CRX LAT EXT (default: all)")
+    er.add_argument("--seed", type=int, default=1)
+    er.add_argument("--projects", type=int, default=30)
+    er.add_argument("--scale", type=int, default=20000, help="items for the LAT suite (use 100000 for the gate)")
+    er.add_argument("--embedder", default="auto")
+    er.set_defaults(fn=cmd_eval)
+    eb = ev_sub.add_parser("bakeoff", help="compare embedders (folders under models/embedders/) on the golden QA set")
+    eb.add_argument("embedders", nargs="*", default=["hash"])
+    eb.add_argument("--seed", type=int, default=1)
+    eb.add_argument("--projects", type=int, default=30)
+    eb.set_defaults(fn=cmd_bakeoff)
+    uc = sub.add_parser("ui-code")
+    uc.add_argument("--open", action="store_true", help="open the login URL in the default browser")
+    uc.add_argument("--port", type=int)
+    uc.set_defaults(fn=cmd_ui_code)
     t = sub.add_parser("tap"); t.add_argument("action", choices=["status", "once"]); t.set_defaults(fn=cmd_tap)
     args = ap.parse_args(argv)
     return args.fn(args)

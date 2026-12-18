@@ -58,7 +58,14 @@ class IngestService:
             if row is not None:
                 if row["status"] != "open":  # the session resumed: reopen the same stream (unique external_ref)
                     conn.execute("UPDATE stream SET status='open', closed_at=NULL WHERE stream_id=?", (row["stream_id"],))
-                return {"stream_id": row["stream_id"], "task_id": row["task_id"], "existing": True}
+                tid = row["task_id"]
+                if not tid and req.get("task_id"):   # a task was created after the stream opened: bind it now
+                    tid = req["task_id"]
+                    if conn.execute("SELECT 1 FROM task WHERE task_id=?", (tid,)).fetchone() is None:
+                        taskled.create_task(conn, task_id=tid, namespace=ns, title=req.get("title") or tid,
+                                            project_id=row["project_id"], owner_module=client.client_id)
+                    conn.execute("UPDATE stream SET task_id=? WHERE stream_id=?", (tid, row["stream_id"]))
+                return {"stream_id": row["stream_id"], "task_id": tid, "existing": True}
         now = timeutil.now_iso()
         stream_id = ids.new_id("st")
         task_id = req.get("task_id")

@@ -66,8 +66,10 @@ def test_abstains_when_nothing_relevant(h):
 
 
 def test_budget_is_a_hard_ceiling(h):
-    for i in range(40):
-        seed(h, f"Decided that component number {i} uses the shared cache layer with write-through policy and retries.",
+    names = ["billing", "search", "auth", "mailer", "uploader", "exporter", "scheduler", "gateway", "indexer", "notifier",
+             "reporter", "importer", "renderer", "tracker", "scanner", "builder", "deployer", "monitor", "archiver", "syncer"]
+    for i, nm in enumerate(names):                 # distinct statements (near-identical ones would be merged as duplicates)
+        seed(h, f"Decided that the {nm} component uses the shared cache layer with write-through policy and retries.",
              importance=0.9)
     for b in (60, 120, 300, 800):
         r = recall(h, "which component uses the shared cache layer write-through policy", budget=b)

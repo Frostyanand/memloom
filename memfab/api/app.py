@@ -12,6 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from memfab import ids
 from memfab.api import schemas as S
+from memfab.api import ui as uimod
 from memfab.auth import Client, ScopeDenied
 from memfab.errors import ApiError, scope_denied, unauthorized
 from memfab.events import scope_predicate
@@ -96,6 +97,8 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         if not client.is_internal:
             raise scope_denied("worker token required")
         return client
+
+    app.include_router(uimod.build_router(svc_of))
 
     # ---------------------------------------------------------------- internal (worker)
     @app.get("/internal/v1/jobs/next")

@@ -26,6 +26,14 @@ def test_python_client_roundtrip(live):
     pk = mf.context("resume_task", task_id="tk_C", stream_id=st)["packet_text"]
     assert "x.py" in pk and "Client test" in pk
     assert mf.recall("implement thing")["items"]
+    m = mf.remember("dev/jarvis", "decision", "Decided to use ujson for fast parsing of request payloads.", origin="user")
+    assert m["trust"] == "S0" and m["created"]
+    r = mf.recall("fast parsing request payloads ujson")
+    assert r["items"][0]["mem_id"] == m["mem_id"] and "(m:" in r["packet_text"]
+    assert mf.feedback(used=[m["mem_id"]])["used"] == 1
+    assert mf.expand(r["items"][0]["mem_id"][-8:])["mem_id"] == m["mem_id"]
+    fixed = mf.correct(m["mem_id"], "Decided to use orjson for fast parsing of request payloads.", reason="faster")
+    assert fixed["status"] == "active" and mf.expand(m["mem_id"], depth="versions")["versions"][-1]["mem_id"] == fixed["mem_id"]
     mf.task_ops("tk_C", [{"op": "complete_plan_step", "step_id": "s1"}])
     assert mf.get_task("tk_C")["current_step"] == "s2"
     mf.close_stream(st)
@@ -75,13 +83,19 @@ def test_mcp_server_over_stdio(live):
                 tools = {t.name for t in (await s.list_tools()).tools}
                 assert {"mem_open_stream", "mem_log_event", "mem_get_context", "mem_recall", "mem_expand",
                         "mem_task_get", "mem_task_update", "mem_checkpoint", "mem_handoff", "mem_routine_start",
-                        "mem_routine_finish", "mem_status"} <= tools
+                        "mem_routine_finish", "mem_status", "mem_remember", "mem_correct", "mem_feedback"} <= tools
                 st = await s.call_tool("mem_open_stream", {"namespace": "dev/mcp", "kind": "coding_session",
                                                           "task_id": "tk_mcp", "title": "MCP"})
                 sid = json.loads(st.content[0].text)["stream_id"]
                 await s.call_tool("mem_log_event", {"stream_id": sid, "role": "user", "content": "build via mcp"})
                 ctx = await s.call_tool("mem_get_context", {"intent": "resume_task", "task_id": "tk_mcp"})
                 assert "tk_mcp" in json.loads(ctx.content[0].text)["packet_text"]
+                rem = await s.call_tool("mem_remember", {"namespace": "dev/mcp", "subtype": "decision",
+                                                         "text": "Decided to expose the memory tools over stdio MCP.",
+                                                         "origin": "user"})
+                assert json.loads(rem.content[0].text)["trust"] == "S0"
+                rec = await s.call_tool("mem_recall", {"query": "expose memory tools stdio MCP"})
+                assert "stdio MCP" in json.loads(rec.content[0].text)["packet_text"]
                 bad = await s.call_tool("mem_open_stream", {"namespace": "buddy", "kind": "chat"})
                 assert json.loads(bad.content[0].text)["error"]["code"] == "scope_denied"
                 h = await s.call_tool("mem_status", {})

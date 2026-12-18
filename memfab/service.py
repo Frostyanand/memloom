@@ -403,6 +403,63 @@ class MemoryService:
             out["raw"] = {"content": content, "meta": (rec or {}).get("meta")}
         return out
 
+    # ------------------------------------------------------------------ UI data (owner session, all scopes)
+    def ui_search(self, *, q="", namespace="", type="", subtype="", status="", tier="", trust="", limit=50) -> dict:
+        conn = self.db.read()
+        default_status = status in ("", "active", "tentative")
+        if q.strip() and default_status and not tier:
+            res = self.retriever.search(query=q, scopes=[namespace + "/*" if namespace and not namespace.endswith("*") else (namespace or "*")],
+                                        intent="ui", budget=4000, types=[type] if type else None,
+                                        subtypes=[subtype] if subtype else None, include_cold=True, historical=False,
+                                        client_id="ui", rerank=False, log_access=False)
+            ids_ = [i["mem_id"] for i in res["items"] if not i["mem_id"].startswith("ev:")]
+            scores = {i["mem_id"]: (i["score"], i["channels"]) for i in res["items"]}
+            rows = [M.get(conn, i) for i in ids_]
+            out = []
+            for r in rows:
+                if r is None or (status and r["status"] != status) or (trust and r["trust"] != trust):
+                    continue
+                d = M.item_dict(r)
+                d["score"], d["channels"] = scores[r["mem_id"]]
+                out.append(d)
+            raw = [i for i in res["items"] if i["mem_id"].startswith("ev:")]
+            return {"items": out[:limit], "raw": raw, "understanding": res["understanding"], "timing_ms": res["timing_ms"]}
+        where, params = [], []
+        for col, v in (("type", type), ("subtype", subtype), ("status", status), ("tier", tier), ("trust", trust)):
+            if v:
+                where.append(f"m.{col}=?")
+                params.append(v)
+        if namespace:
+            where.append("(m.namespace=? OR m.namespace LIKE ?)")
+            params += [namespace.rstrip("*").rstrip("/"), namespace.rstrip("*").rstrip("/") + "/%"]
+        if q.strip():
+            toks = [t for t in __import__("re").findall(r"\w+", q.lower()) if len(t) > 1]
+            if toks:
+                where.append("m.mem_id IN (SELECT mem_id FROM memory_fts WHERE memory_fts MATCH ?)")
+                params.append(" OR ".join(f'"{t}"' for t in toks[:12]))
+        sql = "SELECT m.* FROM memory m" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY m.recorded_at DESC LIMIT ?"
+        return {"items": [M.item_dict(r) for r in conn.execute(sql, (*params, limit)).fetchall()], "raw": []}
+
+    def ui_timeline(self, *, namespace="", days=30) -> dict:
+        from datetime import timedelta
+        since = timeutil.iso(timeutil.now() - timedelta(days=days))
+        conn = self.db.read()
+        params: list = [since]
+        ns = ""
+        if namespace:
+            ns = " AND (namespace=? OR namespace LIKE ?)"
+            params += [namespace.rstrip("*").rstrip("/"), namespace.rstrip("*").rstrip("/") + "/%"]
+        items = conn.execute(f"SELECT * FROM memory WHERE recorded_at>=? AND status NOT IN ('erased','tombstoned'){ns} "
+                             "ORDER BY recorded_at DESC LIMIT 500", params).fetchall()
+        days_map: dict[str, list] = {}
+        for r in items:
+            days_map.setdefault(r["recorded_at"][:10], []).append(M.item_dict(r))
+        streams = conn.execute(f"SELECT stream_id, namespace, kind, title, status, opened_at, closed_at, last_seq FROM stream "
+                               f"WHERE opened_at>=?{ns} ORDER BY opened_at DESC LIMIT 100", params).fetchall()
+        gists = {r["k"].split(":")[1]: r["v"] for r in conn.execute("SELECT k, v FROM kv WHERE k LIKE 'gist:%'")}
+        return {"days": [{"date": d, "items": v} for d, v in days_map.items()],
+                "streams": [{**dict(s), "gist": gists.get(s["stream_id"])} for s in streams]}
+
     # ------------------------------------------------------------------ explicit memory operations
     def remember(self, client: Client, body: dict) -> dict:
         return self.memops.remember(client, body)

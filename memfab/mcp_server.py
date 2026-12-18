@@ -80,15 +80,39 @@ def build_server(client_id: str) -> FastMCP:
                                                                       budget=budget).items() if v is not None})
 
     @mcp.tool()
-    def mem_recall(query: str, budget: int | None = None, include_cold: bool = False) -> dict:
-        """Ask memory a question ("what did we decide about X?"). Returns a compact packet of relevant memories with
-        ids you can pass to mem_expand."""
-        return be.call("POST", "/v1/recall", {k: v for k, v in dict(query=query, budget=budget,
-                                                                     include_cold=include_cold).items() if v is not None})
+    def mem_recall(query: str, budget: int | None = None, include_cold: bool = False,
+                   types: list[str] | None = None, historical: bool | None = None) -> dict:
+        """Ask memory a question ("what did we decide about X?", "why did we pick Y?", "what failed last time?").
+        Returns a compact packet of relevant memories (decisions, failures, procedures, facts) with ids you can pass
+        to mem_expand. An empty packet means nothing relevant is stored: do not guess. Set historical=true to also
+        see superseded values ("what did we use before?")."""
+        return be.call("POST", "/v1/recall", {k: v for k, v in dict(query=query, budget=budget, include_cold=include_cold,
+                                                                     types=types, historical=historical).items() if v is not None})
+
+    @mcp.tool()
+    def mem_remember(namespace: str, subtype: str, text: str, verbatim: str | None = None, importance: float = 0.8,
+                     tags: list[str] | None = None, origin: str | None = None) -> dict:
+        """Store a fact/decision/preference explicitly. subtype: decision|constraint|preference|user_priority|
+        system_fact|world_fact|user_fact|lesson|procedure|goal|commitment|... text must stand alone (8-400 chars).
+        Set origin="user" ONLY when the user themselves asked you to remember it (it is then stored as S0)."""
+        body = dict(namespace=namespace, subtype=subtype, text=text, verbatim=verbatim, importance=importance,
+                    tags=tags, origin=origin)
+        return be.call("POST", "/v1/memories", {k: v for k, v in body.items() if v is not None})
+
+    @mcp.tool()
+    def mem_correct(id: str, new_text: str, reason: str | None = None) -> dict:
+        """Correct a stored memory: the old statement is superseded and its wrong value can never be re-learned."""
+        return be.call("POST", f"/v1/memories/{id}/correct", {k: v for k, v in dict(new_text=new_text, reason=reason).items() if v is not None})
+
+    @mcp.tool()
+    def mem_feedback(used: list[str] | None = None, mentioned: list[str] | None = None, intent: str = "recall") -> dict:
+        """Report which recalled memory ids you actually used (improves ranking over time)."""
+        return be.call("POST", "/v1/feedback", {"used": used or [], "mentioned": mentioned or [], "intent": intent})
 
     @mcp.tool()
     def mem_expand(id: str, depth: str = "item") -> dict:
-        """Expand a memory/event id from a packet (e.g. ev:AB12CD34). depth=raw returns the original content."""
+        """Expand an id from a packet (m:XXXXXXXX memory item or ev:XXXXXXXX raw event). depth=item (default) |
+        versions (what it replaced / was replaced by) | raw (the original evidence content)."""
         return be.call("GET", f"/v1/memories/{id}", params={"depth": depth})
 
     @mcp.tool()

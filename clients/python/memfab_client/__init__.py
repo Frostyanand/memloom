@@ -197,6 +197,18 @@ class MemFabClient:
     def expand(self, ident: str, depth: str = "item") -> dict:
         return self._request("GET", f"/v1/memories/{ident}", params={"depth": depth})
 
+    def remember(self, namespace: str, subtype: str, text: str, *, origin: str | None = None, **kw) -> dict:
+        """Store an explicit memory. origin="user" only when the user asked for it (S0 on user-facing clients)."""
+        body = {"namespace": namespace, "subtype": subtype, "text": text, "origin": origin, **kw}
+        return self._request("POST", "/v1/memories", {k: v for k, v in body.items() if v is not None})
+
+    def correct(self, ident: str, new_text: str, reason: str | None = None) -> dict:
+        return self._request("POST", f"/v1/memories/{ident}/correct",
+                             {k: v for k, v in {"new_text": new_text, "reason": reason}.items() if v is not None})
+
+    def feedback(self, used: list[str] | None = None, mentioned: list[str] | None = None, intent: str = "recall") -> dict:
+        return self._request("POST", "/v1/feedback", {"used": used or [], "mentioned": mentioned or [], "intent": intent})
+
     # ------------------------------------------------------------------ tasks
     def create_task(self, namespace: str, title: str, **kw) -> dict:
         return self._request("POST", "/v1/tasks", {"namespace": namespace, "title": title, **kw})

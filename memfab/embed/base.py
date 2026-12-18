@@ -40,6 +40,8 @@ def stem(w: str) -> str:
         if w.endswith(s) and len(w) - len(s) >= 3:
             w = w[: -len(s)]
             break
+    if len(w) > 3 and w[-1] == w[-2] and w[-1] in "bdgmnprt":    # committed -> committ -> commit, running -> run
+        w = w[:-1]
     if w.endswith("e") and len(w) > 3:
         w = w[:-1]
     return w
@@ -55,6 +57,10 @@ class Embedder:
     model_id: str = "base"
     dim: int = 0
     min_cos: float = 0.3            # vector-channel relevance floor (calibrated per model by the bake-off)
+    dup_cos: float = 0.92           # near-duplicate merge threshold (same ns/subtype, entity overlap)
+    tomb_cos: float = 0.90          # re-learning of a rejected statement
+    lexical_guard: bool = False     # also require content-word overlap (for non-semantic embedders)
+    solo_cos: float = 0.0           # a candidate found ONLY by the vector channel needs at least this cosine (0 = min_cos)
     semantic: bool = False
 
     def embed(self, texts: list[str], kind: str = "doc") -> np.ndarray:  # pragma: no cover - interface
@@ -67,7 +73,12 @@ class HashEmbedder(Embedder):
     def __init__(self, dim: int = 384):
         self.dim = dim
         self.model_id = f"hash-v1-{dim}"
-        self.min_cos = 0.22
+        self.min_cos = 0.50   # calibrated on the eval world: gold p25 0.43, unanswerable p50 0.55 -> C2 is only trusted when strong
+        # A feature-hash vector cannot tell "same fact restated" from "sibling fact with the same sentence shape" by
+        # cosine alone (calibrated on the eval world: restatement text cosine 0.77-0.81 vs siblings up to 0.80), so merges need an
+        # additional content-word guard and a lower cosine bar.
+        self.solo_cos = 0.80      # sibling facts share sentence shape (cos 0.5-0.8): alone, the hash vector is not evidence
+        self.dup_cos, self.tomb_cos, self.lexical_guard = 0.55, 0.60, True   # doc vectors include the verbatim: restatements 0.65-0.70
 
     def _vec(self, text: str) -> np.ndarray:
         v = np.zeros(self.dim, dtype=np.float32)

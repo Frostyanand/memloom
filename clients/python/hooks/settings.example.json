@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "python \"<module>/clients/python/hooks/claude_code_hook.py\"", "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python \"<module>/clients/python/hooks/claude_code_hook.py\"", "timeout": 10}]}],
+    "PostToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "python \"<module>/clients/python/hooks/claude_code_hook.py\"", "timeout": 10}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python \"<module>/clients/python/hooks/claude_code_hook.py\"", "timeout": 10}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": "python \"<module>/clients/python/hooks/claude_code_hook.py\"", "timeout": 10}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "python \"<module>/clients/python/hooks/claude_code_hook.py\"", "timeout": 10}]}]
+  },
+  "mcpServers": {
+    "memfab": {"command": "<module>/MCP_SERVER.bat", "args": ["--client", "Portable_Agentic-dev-kit"]}
+  }
+}

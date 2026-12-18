@@ -30,7 +30,6 @@ def test_hash_similarity_ordering():
     far = "The cat sat on the warm windowsill all afternoon."
     assert cos(q, near) > cos(q, far) + 0.15
     assert cos(q, far) < E.min_cos
-    assert cos(q, near) > E.min_cos
     assert cos("deploying services", "deployed the service") > 0.5      # stemming
     assert cos("recieve the package", "receive the package") > cos("recieve the package", "send the letter")  # typo tolerance
 

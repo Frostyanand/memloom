@@ -24,10 +24,22 @@ _STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "it
          "does", "we", "i", "you", "about", "that", "this", "with", "how", "why", "when", "where", "which", "are", "be",
          "been", "my", "me", "our", "so", "at", "by", "from", "as", "have", "has", "had", "s", "t", "us", "who", "whom",
          "can", "could", "would", "should", "will", "there", "their", "they", "them", "your", "his", "her", "its",
-         "any", "tell", "know", "remember", "again", "still", "ever", "get", "got"}
+         "any", "tell", "know", "remember", "again", "still", "ever", "get", "got",
+         # conversational verbs that carry no topic ("which tool did we pick/decide/use for X?")
+         "choose", "chose", "chosen", "pick", "picked", "decide", "decided", "decision", "use", "used", "using", "go",
+         "going", "want", "wanted", "say", "said", "now", "currently", "current", "before", "earlier", "one", "thing",
+         "things", "think", "thought", "settle", "settled", "agree", "agreed", "went",
+         # generic asks ("anything noteworthy about X?", "latest status of Y")
+         "anything", "something", "everything", "noteworthy", "notable", "interesting", "important", "else", "more",
+         "info", "information", "details", "detail", "stuff", "happened", "news", "update", "updates", "status",
+         "summary", "summarize", "overview", "latest", "recent", "recently", "new",
+         # history cues ("what did it use originally / previously?") select superseded values, they are not topics
+         "originally", "previously", "formerly", "initially", "prior", "past", "history", "historical", "old", "older",
+         "ago", "back"}
 _TOK = re.compile(r"[A-Za-z0-9_]+")
 TYPE_HEADERS = {"fact": "[FACTS & DECISIONS]", "event": "[EVENTS & ATTEMPTS]", "procedure": "[PROCEDURES & LESSONS]",
                 "plan": "[PLANS & COMMITMENTS]", "personal": "[PERSONAL]", "raw": "[RECENT, NOT YET DIGESTED]"}
+USER_RULES = frozenset({"preference", "constraint", "user_priority", "correction", "boundary"})   # apply to any subject
 STATUS_MUL = {"active": 1.0, "tentative": 0.7, "superseded": 0.5}
 
 
@@ -100,7 +112,8 @@ class DfCache:
             except Exception:
                 df = 0
             self._df[tok] = df
-        return math.log((self.n(conn) + 2) / (df + 0.5))
+        w = math.log((self.n(conn) + 2) / (df + 0.5))
+        return w * 1.5 if df == 0 else w          # a word stored nowhere is the strongest "not known" signal
 
 
 @dataclass
@@ -150,26 +163,41 @@ class Retriever:
         return " AND ".join(clauses), params
 
     # ------------------------------------------------------------------ channels
-    def _c1_fts(self, conn, q: str, scopes, flt, k: int) -> list[dict]:
+    def _c1_fts(self, conn, q: str, scopes, flt, k: int, skip: frozenset = frozenset()) -> list[dict]:
         toks = list(dict.fromkeys(content_tokens(q)))
         if not toks:
             return []
-        match = " OR ".join(f'"{t}"' for t in toks[:24])
         where, params = flt
-        rows = conn.execute(
-            f"SELECT m.*, bm25(memory_fts) AS rk FROM memory_fts JOIN memory m ON m.mem_id=memory_fts.mem_id "
-            f"WHERE memory_fts MATCH ? AND {where} ORDER BY rk LIMIT ?", (match, *params, k * 2)).fetchall()
-        # idf-weighted coverage: unseen/rare query words that the item lacks mean 'not stored' (abstention)
-        weights = {stem(t): self.df.idf(conn, t) for t in toks}
+        sql = ("SELECT m.*, bm25(memory_fts) AS rk FROM memory_fts JOIN memory m ON m.mem_id=memory_fts.mem_id "
+               f"WHERE memory_fts MATCH ? AND {where} ORDER BY rk LIMIT ?")
+        # entity names are matched by the entity channel; counting them here would let "Cinder" alone cover half the query
+        scored = [t for t in toks if t not in skip] or toks
+        weights = {stem(t): self.df.idf(conn, t) for t in scored}
         total = sum(weights.values()) or 1.0
-        out = []
-        for r in rows:
-            have = {stem(t) for t in content_tokens(r["text"] + " " + (r["verbatim"] or "") + " " + (r["cues_json"] or ""))}
-            cov = sum(w for s, w in weights.items() if s in have) / total
-            if cov >= 0.5:
-                d = dict(r)
-                d["_cov"] = cov
-                out.append(d)
+
+        def covered(rows) -> list[dict]:
+            # idf-weighted coverage: unseen/rare query words that the item lacks mean 'not stored' (abstention)
+            out = []
+            for r in rows:
+                have = {stem(t) for t in content_tokens(r["text"] + " " + (r["verbatim"] or "") + " " + (r["cues_json"] or ""))}
+                cov = sum(w for s_, w in weights.items() if s_ in have) / total
+                if cov >= 0.5:
+                    d = dict(r)
+                    d["_cov"] = cov
+                    out.append(d)
+            return out
+
+        # most informative words first. Stage 1 intersects the three rarest (index-only, ~2 ms at 100K items);
+        # stage 2 (OR over the rarest eight) only runs when that finds too little, e.g. partial matches or abstentions.
+        ranked = sorted(toks, key=lambda t: -self.df.idf(conn, t))
+        out: list[dict] = []
+        if len(ranked) >= 3:
+            m_and = " AND ".join(f'"{t}"' for t in ranked[:3])
+            out = covered(conn.execute(sql, (m_and, *params, k * 2)).fetchall())
+        if len(out) < 3:
+            m_or = " OR ".join(f'"{t}"' for t in ranked[:8])
+            seen = {r["mem_id"] for r in out}
+            out += [d for d in covered(conn.execute(sql, (m_or, *params, k * 2)).fetchall()) if d["mem_id"] not in seen]
         return out[:k]
 
     def _c2_vec(self, conn, qvec, scopes, flt, k: int) -> list[tuple[dict, float]]:
@@ -183,6 +211,26 @@ class Retriever:
         rows = {r["rowid"]: r for r in conn.execute(f"SELECT m.rowid AS rowid, m.* FROM memory m WHERE m.rowid IN ({q}) "
                                                     f"AND {where}", (*[h[0] for h in hits], *params))}
         return [(dict(rows[rid]), c) for rid, c in hits if rid in rows][:k]
+
+    def _entity_supported(self, conn, rows: list[dict], query: str, entity_names: list[str]) -> list[dict]:
+        return self._supported(conn, rows, query, entity_names)
+
+    def _supported(self, conn, rows: list[dict], query: str, skip_names: list[str]) -> list[dict]:
+        """Entity links alone must not answer a question that asks for something more specific ("what did we use for
+        the text tokenizer in Cinder?" must not return every Cinder fact): when the query has content words beyond
+        the entity names, the candidate has to cover >= 1/3 of their idf weight (unseen words weigh the most)."""
+        skip = {t for n in skip_names for t in content_tokens(n)}
+        toks = [t for t in dict.fromkeys(content_tokens(query)) if t not in skip]
+        if not toks or not rows:
+            return rows
+        weights = {stem(t): self.df.idf(conn, t) for t in toks}
+        total = sum(weights.values()) or 1.0
+        out = []
+        for r in rows:
+            have = {stem(t) for t in content_tokens(r["text"] + " " + (r["verbatim"] or "") + " " + (r.get("cues_json") or ""))}
+            if sum(w for s_, w in weights.items() if s_ in have) / total >= 0.34:
+                out.append(r)
+        return out
 
     def _c3_entities(self, conn, entity_ids: list[str], flt, k: int, hop: bool) -> list[dict]:
         if not entity_ids:
@@ -283,24 +331,33 @@ class Retriever:
                 if cos is not None:
                     c.cos = max(c.cos, cos[rank - 1])
 
-        add("C1", self._c1_fts(conn, query, scopes, flt, k, ))
+        eskip = frozenset(t for _, n in u.entities for t in content_tokens(n))
+        c1 = self._c1_fts(conn, query, scopes, flt, k, eskip)
+        add("C1", c1)
         try:
-            qvec = svc.embed.embed_query(query)
-            vh = self._c2_vec(conn, qvec, scopes, flt, k)
-            add("C2", [r for r, _ in vh], [c for _, c in vh])
+            # A semantic embedder always adds the vector channel (paraphrase). The hash fallback only adds fuzzy typo
+            # tolerance, so it is skipped when lexical search already found enough, and on big corpora (a 100K-item scan costs
+            # 50-190 ms).
+            if svc.embedder.semantic or (len(c1) < 3 and self.df.n(conn) <= 30000):
+                qvec = svc.embed.embed_query(query)
+                vh = self._c2_vec(conn, qvec, scopes, flt, k)
+                add("C2", [r for r, _ in vh], [c for _, c in vh])
         except Exception:                                   # no vectors yet / index missing: other channels still work
-            qvec = None
+            pass
         eids = [e for e, _ in u.entities]
+        enames = [n for _, n in u.entities]
         if eids:
-            add("C3", self._c3_entities(conn, eids, flt_cold, k, hop=False))
-            add("C3h", self._c3_entities(conn, eids, flt_cold, k, hop=True))
+            add("C3", self._entity_supported(conn, self._c3_entities(conn, eids, flt_cold, k, hop=False), query, enames))
+            add("C3h", self._entity_supported(conn, self._c3_entities(conn, eids, flt_cold, k, hop=True), query, enames))
             for fct in u.facets:
                 if fct.name == "F5":
                     rows = [r for r in self._c3_entities(conn, eids, flt_cold, k, hop=False)
                             if r.get("closure_status") in ("open", "ongoing")]
                     add("C3", rows)
         if u.time_range:
-            add("C4", self._c4_time(conn, u.time_range, flt_cold, k))
+            # a time window alone is not an answer to a topical question ("... yesterday"): the topic words must be covered
+            add("C4", self._supported(conn, self._c4_time(conn, u.time_range, flt_cold, k), query,
+                                      enames + [u.time_range.phrase or ""]))
         add("C5", self._c5_raw(conn, query, scopes, 20, now))
         t_chan = time.perf_counter()
 
@@ -330,11 +387,24 @@ class Retriever:
             reinforce = min(1.5, retention.reinforce_factor(r.get("use_count") or 0))
             emo = 1.0 + 0.5 * (r.get("arousal") or 0.0) if personal else 1.0
             smul = STATUS_MUL.get(r["status"], 0.0)
+            if hist and r["status"] == "superseded":
+                smul = 0.9                              # the user asked what it used to be
+            if (enames and not c.raw and not (set(c.ranks) & {"C3", "C3h"}) and not self._mentions(r, enames)
+                    and r["subtype"] not in USER_RULES and not r["namespace"].startswith("user/")):
+                smul *= 0.35                            # names an entity this item is not about: demoted below the floor
             pinned = r.get("tier") == "pinned"
             sal = rrf_norm * (0.5 + r["importance"]) * decay * reinforce * emo * smul
             c.row["_sal"] = 10.0 if pinned else min(1.0, sal / 1.5)
             c.row["_rrf"] = rrf_norm
             items.append(c)
+        solo = getattr(svc.embedder, "solo_cos", 0.0)
+        if solo:                                        # vector-only evidence must be strong for non-semantic embedders
+            items = [c for c in items if set(c.ranks) != {"C2"} or c.cos >= solo or c.row.get("tier") == "pinned"]
+        if time_range and u.time_range:                 # an explicit window restricts results; parsed phrases only boost
+            lo = u.time_range.start.isoformat() if u.time_range.start else "0000-00-00"
+            hi = u.time_range.end.isoformat() if u.time_range.end else "9999-12-31"
+            items = [c for c in items if c.raw or lo <= (c.row.get("referenced_date") or c.row.get("valid_from")
+                                                        or c.row["recorded_at"])[:10] <= hi]
         items.sort(key=lambda c: -c.row["_sal"])
         items = items[: cfg.retrieval.fused_top_k]
 
@@ -383,6 +453,12 @@ class Retriever:
                                   "repeat_cue": u.repeat_cue, "channels": sorted(active)},
                 "timing_ms": {"understand": ms(t0, t_under), "channels": ms(t_under, t_chan), "fuse": ms(t_chan, t_fuse),
                               "pack": ms(t_fuse, t_pack), "total": ms(t0, t_pack)}}
+
+    @staticmethod
+    def _mentions(r: dict, names: list[str]) -> bool:
+        low = (r["text"] or "").lower()
+        leaf = r["namespace"].rsplit("/", 1)[-1].lower()
+        return any(n.lower() in low or n.lower() == leaf for n in names)
 
     # ------------------------------------------------------------------ diversity
     def _diversify(self, conn, kept: list[Candidate]) -> list[Candidate]:
