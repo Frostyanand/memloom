@@ -279,7 +279,20 @@ class IngestService:
                       "meta": meta, "idem_key": idem}
             raw_offset, raw_length = self.raw.append(st["raw_path"], record)
 
-        # ---- index rows
+        rec = {"event_id": event_id, "stream_id": stream_id, "seq": seq, "ts": ts, "ingested_at": ingested_at,
+               "role": role, "kind": kind, "trust": tier, "privacy": st["privacy"], "tool_name": tool_name,
+               "blob_ref": blob_ref, "meta": meta, "idem_key": idem, "content": content}
+        self._index_event(conn, st, rec, full_content, flags, ftext, ftoks, raw_offset, raw_length,
+                          client_id=client.client_id)
+        return {"event_id": event_id, "seq": seq, "status": "stored"}
+
+    # ----------------------------------------------------------------- stage B: index + ledgers (also used by recovery)
+    def _index_event(self, conn, st, rec: dict, full_content: str, flags: list[str], ftext: str, ftoks: int,
+                     raw_offset, raw_length, *, client_id: str) -> None:
+        stream_id, event_id, seq = st["stream_id"], rec["event_id"], rec["seq"]
+        role, kind, meta, ts = rec["role"], rec["kind"], rec["meta"] or {}, rec["ts"]
+        tier, tool_name, blob_ref, idem = rec["trust"], rec.get("tool_name"), rec.get("blob_ref"), rec.get("idem_key")
+        ingested_at = rec["ingested_at"]
         conn.execute("INSERT INTO event_index(event_id, stream_id, seq, ts, ingested_at, role, kind, trust, privacy, "
                      "tool_name, tool_call_id, filtered_text, tokens, blob_ref, raw_offset, raw_length, flags, "
                      "idem_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -288,7 +301,6 @@ class IngestService:
         if ftext:
             conn.execute("INSERT INTO event_fts(event_id, stream_id, filtered_text) VALUES (?,?,?)",
                          (event_id, stream_id, ftext))
-
         # ---- ledgers
         task_id = st["task_id"]
         if role == "tool_call":
@@ -301,21 +313,77 @@ class IngestService:
             tooling.record_artifacts(conn, stream_id=stream_id, task_id=task_id, event_id=event_id, ts=ts, tool=None,
                                      args=None, meta=meta, content=full_content)
         if task_id and (meta.get("task_status") or meta.get("plan_step")):
-            self._explicit_task_meta(conn, task_id, meta, tier, client.client_id, event_id)
+            self._explicit_task_meta(conn, task_id, meta, tier, client_id, event_id)
 
         # ---- preamble
         if st["kind"] in PREAMBLE_KINDS and role == "user" and kind == "message" and ftext:
             self._capture_preamble(conn, st, event_id, ftext)
         elif meta.get("pin_preamble") and kind == "status":
             blockstore.upsert(conn, f"preamble:{stream_id}", "preamble", full_content, char_limit=8000, locked=True,
-                              updated_by=client.client_id)
+                              updated_by=client_id)
 
         # ---- stream counters
         add_tok = 0 if (kind in OBSERVER_ROLES_EXCLUDED_KINDS and not self.cfg.observer.include_thinking) else ftoks
         conn.execute("UPDATE stream SET last_seq=?, unobserved_tokens=unobserved_tokens+? WHERE stream_id=?",
                      (seq, add_tok, stream_id))
         self._observer_check(conn, stream_id, trigger="event")
-        return {"event_id": event_id, "seq": seq, "status": "stored"}
+
+    # ----------------------------------------------------------------- crash recovery (plan 23.4)
+    def recover(self) -> dict:
+        """Re-index raw JSONL lines that have no event_index row (crash between raw write and DB commit)."""
+        stats = {"streams": 0, "reindexed": 0, "torn_repaired": 0}
+        streams = self.db.query("SELECT stream_id FROM stream WHERE raw_path IS NOT NULL")
+        for srow in streams:
+            sid = srow["stream_id"]
+
+            def _w(conn, sid=sid):
+                st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (sid,)).fetchone()
+                if st is None or not st["raw_path"]:
+                    return 0, 0
+                repaired = 1 if self.raw.repair_torn_tail(st["raw_path"]) else 0
+                last = conn.execute("SELECT COALESCE(MAX(raw_offset + raw_length), 0) o FROM event_index "
+                                    "WHERE stream_id=?", (sid,)).fetchone()["o"]
+                n = 0
+                for off, length, rec in self.raw.iter_lines(st["raw_path"], last):
+                    if not rec or rec.get("erased") or not rec.get("event_id"):
+                        continue
+                    if conn.execute("SELECT 1 FROM event_index WHERE event_id=?", (rec["event_id"],)).fetchone():
+                        continue
+                    st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (sid,)).fetchone()
+                    self._reindex_record(conn, st, rec, off, length)
+                    n += 1
+                return n, repaired
+
+            n, rep = self.db.write(_w)
+            stats["reindexed"] += n
+            stats["torn_repaired"] += rep
+            stats["streams"] += 1
+        return stats
+
+    def _reindex_record(self, conn, st, rec: dict, off: int, length: int) -> None:
+        meta = rec.get("meta") or {}
+        full = rec.get("content", "")
+        if rec.get("blob_ref"):
+            full = self.raw.get_blob(rec["blob_ref"]) or full
+        flags = []
+        if rec.get("blob_ref"):
+            flags.append("blob")
+        if rec["kind"] == "thinking":
+            flags.append("thinking")
+        if injection.is_suspect(full, rec.get("trust", "S2")):
+            flags.append("injection_suspect")
+        sha8 = rec["blob_ref"].rsplit("/", 1)[-1][:8] if rec.get("blob_ref") else None
+        ftext, stubbed = filters.filtered_text(rec["role"], rec["kind"], full, meta,
+                                               include_thinking=self.cfg.observer.include_thinking, blob_sha8=sha8)
+        if stubbed:
+            flags.append("stubbed")
+        r = {"event_id": rec["event_id"], "seq": rec["seq"], "ts": rec["ts"],
+             "ingested_at": rec.get("ingested_at") or rec["ts"], "role": rec["role"], "kind": rec["kind"],
+             "trust": rec.get("trust", "S2"), "privacy": st["privacy"], "tool_name": meta.get("tool_name"),
+             "blob_ref": rec.get("blob_ref"), "meta": meta, "idem_key": rec.get("idem_key"),
+             "content": rec.get("content", ""), "stream_id": st["stream_id"]}
+        self._index_event(conn, st, r, full, flags, ftext, tokens.count(ftext), off, length,
+                          client_id=rec.get("module") or st["module"])
 
     # ----------------------------------------------------------------- helpers
     def _observer_check(self, conn, stream_id: str, trigger: str) -> None:

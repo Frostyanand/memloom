@@ -70,3 +70,40 @@ def stack(tmp_path):
     s = Stack(tmp_path)
     yield s
     s.close()
+
+
+# ----------------------------------------------------------------- HTTP fixtures
+from fastapi.testclient import TestClient  # noqa: E402
+
+from memfab import paths as _paths  # noqa: E402
+from memfab.api.app import create_app  # noqa: E402
+from memfab.service import MemoryService  # noqa: E402
+
+
+class Http:
+    def __init__(self, tmp: Path):
+        mod = tmp / "mod"
+        mod.mkdir()
+        p = _paths.resolve(module_dir=mod, env={}, workspace_override=str(tmp / "ws"))
+        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush"})
+        self.svc = MemoryService(p, cfg)
+        self.app = create_app(self.svc)
+        self.client = TestClient(self.app)
+        self.client.__enter__()
+        self.tokens = dict(self.svc.first_run_tokens)
+
+    def h(self, who: str) -> dict:
+        return {"Authorization": f"Bearer {self.tokens[who]}"}
+
+    def req(self, method, path, who="Portable_Agentic-dev-kit", **kw):
+        return self.client.request(method, path, headers=self.h(who), **kw)
+
+    def close(self):
+        self.client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def http(tmp_path):
+    h = Http(tmp_path)
+    yield h
+    h.close()

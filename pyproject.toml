@@ -15,6 +15,7 @@ dependencies = [
   "numpy>=2.0",
   "cryptography>=43",
   "mcp>=1.2",
+  "sse-starlette>=2",
   "sqlcipher3>=0.6",
   "tzdata",
   "tzlocal>=5",

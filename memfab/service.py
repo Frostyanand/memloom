@@ -1,0 +1,381 @@
+"""MemoryService: the facade used by the HTTP API, MCP bridge, CLI and tests (plan 5, 19)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+from pathlib import Path
+
+from memfab import auth, ids, paths as pathsmod, timeutil
+from memfab import config as cfgmod
+from memfab.auth import Client, ClientRegistry
+from memfab.errors import ApiError, conflict, invalid, not_found, scope_denied
+from memfab.events import EventBus
+from memfab.ingest.pipeline import IngestService
+from memfab.ledgers import routines as routled
+from memfab.ledgers import tasks as taskled
+from memfab.metrics import Metrics
+from memfab.retrieval import context as ctx
+from memfab.retrieval import recall as rc
+from memfab.store import blocks as blockstore
+from memfab.store import db as dbm
+from memfab.store.raw import RawStore
+from memfab.views import render
+
+__version__ = "0.1.0"
+
+
+class MemoryService:
+    def __init__(self, paths: pathsmod.Paths, cfg: cfgmod.Config):
+        self.paths, self.cfg = paths, cfg
+        paths.ensure_workspace()
+        self.started_at = timeutil.now_iso()
+        self.metrics = Metrics()
+        self.bus = EventBus()
+        dbm.migrate(paths.memory_db, backup_dir=paths.backups_dir / "daily")
+        self.db = dbm.Database(paths.memory_db)
+        self.raw = RawStore(paths.workspace, durability=cfg.server.durability)
+        self.ingest = IngestService(self.db, self.raw, cfg, on_event=self.bus.publish)
+        self.registry = ClientRegistry(self.db, paths.clients_dir)
+        self._lock = threading.Lock()
+        self.db.write(blockstore.seed_initial)
+        self.first_run_tokens: dict[str, str] = {}
+        if not self.db.query("SELECT 1 FROM api_client LIMIT 1"):
+            self.first_run_tokens = self.registry.issue_defaults()
+            self._write_worker_token()
+        self.recovery = self.ingest.recover()
+        self.spool_drained = self.drain_spool()
+
+    # ------------------------------------------------------------------ lifecycle
+    def _write_worker_token(self) -> None:
+        tok = self.first_run_tokens.get("worker")
+        if tok:
+            (self.paths.keys_dir).mkdir(parents=True, exist_ok=True)
+            p = self.paths.keys_dir / "worker.token"
+            p.write_text(tok, encoding="utf-8")
+            auth.restrict_file_to_user(p)
+
+    def close(self) -> None:
+        try:
+            for ev in self.ingest.assembler.flush_all():
+                pass
+            self.db.close()
+        finally:
+            self.raw.close()
+
+    # ------------------------------------------------------------------ auth
+    def authenticate(self, token: str) -> Client | None:
+        return self.registry.authenticate(token)
+
+    # ------------------------------------------------------------------ streams & events (thin)
+    def open_stream(self, client, req):
+        return self.ingest.open_stream(client, req)
+
+    def close_stream(self, client, stream_id, status="closed"):
+        return self.ingest.close_stream(client, stream_id, status)
+
+    def get_stream(self, client, stream_id):
+        return self.ingest.get_stream(client, stream_id)
+
+    def log_events(self, client, body):
+        return self.ingest.ingest(client, body)
+
+    # ------------------------------------------------------------------ tasks
+    def create_task(self, client: Client, body: dict) -> dict:
+        ns = body.get("namespace") or ""
+        if not auth.valid_namespace(ns):
+            raise invalid(f"invalid namespace {ns!r}")
+        if not client.can_write(ns):
+            raise scope_denied(f"client {client.client_id!r} may not write namespace {ns!r}", namespace=ns)
+        if not body.get("title"):
+            raise invalid("title is required")
+        project = body.get("project_id") or (ns.split("/", 1)[1] if ns.startswith("dev/") else None)
+
+        def _w(conn):
+            tid = taskled.create_task(conn, task_id=body.get("task_id"), namespace=ns, title=body["title"],
+                                      intent=body.get("intent"), plan=[p["title"] if isinstance(p, dict) else str(p)
+                                                                      for p in body.get("plan") or []],
+                                      project_id=project, owner_module=body.get("owner_module") or client.client_id)
+            return tid
+
+        tid = self.db.write(_w)
+        self.bus.publish({"type": "task_updated", "task_id": tid, "namespace": ns})
+        return self.get_task(client, tid)
+
+    def _task_row(self, client: Client, task_id: str, *, write=False):
+        row = self.db.query_one("SELECT namespace FROM task WHERE task_id=?", (task_id,))
+        if row is None:
+            raise not_found("task", task_id=task_id)
+        ok = client.can_write(row["namespace"]) if write else client.can_read(row["namespace"])
+        if not ok:
+            raise scope_denied("task namespace not accessible", namespace=row["namespace"])
+        return row
+
+    def get_task(self, client: Client, task_id: str) -> dict:
+        self._task_row(client, task_id)
+        return taskled.get_task(self.db.read(), task_id)
+
+    def list_tasks(self, client: Client, namespace: str | None = None, status: str | None = None) -> list[dict]:
+        rows = taskled.list_tasks(self.db.read(), status=status, limit=500)
+        return [r for r in rows if client.can_read(r["namespace"]) and (not namespace or r["namespace"] == namespace)]
+
+    def patch_task(self, client: Client, task_id: str, body: dict) -> dict:
+        self._task_row(client, task_id, write=True)
+        ops = body.get("ops") or []
+        if not isinstance(ops, list) or not ops:
+            raise invalid("ops must be a non-empty list")
+        tier = "S0" if (body.get("origin") == "user" and client.user_facing) else "S2"
+        self.db.write(lambda c: taskled.apply_ops(c, task_id, ops, actor=client.client_id, trust=tier))
+        self.bus.publish({"type": "task_updated", "task_id": task_id})
+        return taskled.get_task(self.db.read(), task_id)
+
+    def checkpoint(self, client: Client, task_id: str, body: dict) -> dict:
+        self._task_row(client, task_id, write=True)
+        stream_id = body.get("stream_id")
+
+        def _w(conn):
+            snap = taskled.get_task(conn, task_id)
+            payload = {"note": body.get("note"), "plan": snap["plan"], "current_step": snap["current_step"],
+                       "open_items": [i for i in snap["items"] if i["status"] == "open"],
+                       "open_errors": snap["open_errors"], "files": snap["files"][:20],
+                       "git_head": next((f["git_head"] for f in snap["files"] if f.get("git_head")), None)}
+            taskled._log(conn, task_id, "checkpoint", payload, client.client_id, "S1", None, None)
+            if body.get("next_step"):
+                taskled.apply_op(conn, task_id, {"op": "add_next_step", "text": body["next_step"]},
+                                 actor=client.client_id, trust="S2")
+            if self.ingest.on_observer_check and stream_id:
+                self.ingest.on_observer_check(conn, {"stream_id": stream_id, "trigger": "checkpoint"})
+            return True
+
+        self.db.write(_w)
+        packet = ctx.resume_task(self.db.read(), task_id, stream_id=stream_id,
+                                 budget=self.cfg.retrieval.budget_local_agent,
+                                 margin=self.cfg.retrieval.token_safety_margin)
+        return {"packet": packet["packet_text"], "info": packet["info"]}
+
+    def handoff(self, client: Client, task_id: str, body: dict) -> dict:
+        self._task_row(client, task_id)
+        to = body.get("to_module")
+        if not to:
+            raise invalid("to_module is required")
+        packet = ctx.resume_task(self.db.read(), task_id, stream_id=None, budget=3000,
+                                 margin=self.cfg.retrieval.token_safety_margin)
+        hid = self.db.write(lambda c: taskled.create_handoff(c, task_id, body.get("from_module") or client.client_id,
+                                                              to, body.get("note"), packet["packet_text"]))
+        return {"handoff_id": hid, "packet": packet["packet_text"]}
+
+    def get_handoff(self, client: Client, handoff_id: str) -> dict:
+        row = self.db.query_one("SELECT * FROM handoff WHERE handoff_id=?", (handoff_id,))
+        if row is None:
+            raise not_found("handoff", handoff_id=handoff_id)
+        self._task_row(client, row["task_id"])
+        self.db.write(lambda c: c.execute("UPDATE handoff SET accepted_at=COALESCE(accepted_at, ?) WHERE handoff_id=?",
+                                          (timeutil.now_iso(), handoff_id)))
+        return dict(row)
+
+    # ------------------------------------------------------------------ routines
+    def create_routine(self, client: Client, body: dict) -> dict:
+        rid = body.get("routine_id") or ""
+        ns = routled.routine_namespace(rid)
+        if not client.can_write(ns):
+            raise scope_denied("routine namespace not writable", namespace=ns)
+        instr = body.get("global_instructions")
+        if instr is not None and not client.user_facing:
+            raise scope_denied("global instructions are owner-authored (S0); this client is not user facing")
+        r = self.db.write(lambda c: routled.create_routine(c, rid, body.get("title") or rid, body.get("schedule"), instr))
+        return r
+
+    def get_routine(self, client: Client, routine_id: str) -> dict:
+        r = routled.get_routine(self.db.read(), routine_id)
+        if r is None:
+            raise not_found("routine", routine_id=routine_id)
+        if not client.can_read(r["namespace"]):
+            raise scope_denied("routine not readable", namespace=r["namespace"])
+        return r
+
+    def start_run(self, client: Client, routine_id: str, body: dict) -> dict:
+        ns = routled.routine_namespace(routine_id)
+        if not client.can_write(ns):
+            raise scope_denied("routine namespace not writable", namespace=ns)
+        if routled.get_routine(self.db.read(), routine_id) is None:
+            self.db.write(lambda c: routled.create_routine(c, routine_id, routine_id, None, None))
+        s = self.ingest.open_stream(client, {"namespace": ns, "kind": "routine_run", "routine_id": routine_id,
+                                             "title": f"{routine_id} run"})
+        pk = ctx.routine_start(self.db.read(), routine_id, budget=body.get("budget") or self.cfg.retrieval.budget_default,
+                               margin=self.cfg.retrieval.token_safety_margin)
+        return {"stream_id": s["stream_id"], "packet": pk["packet_text"], "context": pk["packet_text"]}
+
+    def finish_run(self, client: Client, routine_id: str, stream_id: str, body: dict) -> dict:
+        ns = routled.routine_namespace(routine_id)
+        if not client.can_write(ns):
+            raise scope_denied("routine namespace not writable", namespace=ns)
+        if body.get("summary"):
+            self.db.write(lambda c: c.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?,?)",
+                                              (f"gist:{stream_id}:run", str(body["summary"])[:300])))
+        self.db.write(lambda c: routled.finish_run(c, routine_id, stream_id, body.get("status") or "ok",
+                                                   body.get("cursor") or {}, body.get("carry_over") or []))
+        self.ingest.close_stream(client, stream_id, "closed")
+        self.bus.publish({"type": "routine_finished", "routine_id": routine_id})
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ context & recall
+    def context(self, client: Client, body: dict) -> dict:
+        t0 = timeutil.now()
+        intent = body.get("intent")
+        r = self.cfg.retrieval
+        margin = r.token_safety_margin
+        conn = self.db.read()
+        if intent == "resume_task":
+            tid = body.get("task_id")
+            if not tid:
+                raise invalid("task_id is required for resume_task")
+            self._task_row(client, tid)
+            out = ctx.resume_task(conn, tid, stream_id=body.get("stream_id"),
+                                  budget=body.get("budget") or r.budget_local_agent, margin=margin)
+        elif intent == "routine_start":
+            rid = body.get("routine_id")
+            if not rid:
+                raise invalid("routine_id is required for routine_start")
+            self.get_routine(client, rid)
+            out = ctx.routine_start(conn, rid, budget=body.get("budget") or r.budget_default, margin=margin)
+        elif intent == "master_brief":
+            out = ctx.master_brief(conn, client.can_read, budget=body.get("budget") or r.budget_master_brief,
+                                   margin=margin)
+        else:
+            raise invalid(f"unknown intent {intent!r}")
+        ms = (timeutil.now() - t0).total_seconds() * 1000
+        self.metrics.record("context", ms)
+        return {"packet_text": out["packet_text"], "sections": out["sections"], "items": [],
+                "timing_ms": {"total": round(ms, 1)}, "info": out["info"]}
+
+    def recall(self, client: Client, body: dict) -> dict:
+        t0 = timeutil.now()
+        q = body.get("query") or ""
+        if not q.strip():
+            raise invalid("query is required")
+        scopes = client.narrow(body.get("scopes"))
+        out = rc.recall_v0(self.db.read(), q, scopes, body.get("budget") or self.cfg.retrieval.budget_default,
+                           self.cfg.retrieval.token_safety_margin)
+        out["items"] = [i for i in out["items"] if client.can_read(i["namespace"])]  # defence in depth
+        ms = (timeutil.now() - t0).total_seconds() * 1000
+        self.metrics.record("recall", ms)
+        out["timing_ms"] = {"total": round(ms, 1)}
+        return out
+
+    def expand(self, client: Client, ident: str, depth: str = "item") -> dict:
+        if ident.startswith(("mem_", "m:")):
+            raise not_found("memory item", id=ident)  # memory items arrive in Phase 2
+        row = rc.resolve_event(self.db.read(), ident, client.can_read)
+        out = {"event_id": row["event_id"], "stream_id": row["stream_id"], "namespace": row["namespace"],
+               "seq": row["seq"], "ts": row["ts"], "role": row["role"], "kind": row["kind"], "trust": row["trust"],
+               "text": row["filtered_text"]}
+        if depth == "raw":
+            rec = self.raw.read_at(row["raw_path"], row["raw_offset"], row["raw_length"]) if row["raw_path"] else None
+            content = rec["content"] if rec else row["filtered_text"]
+            if row["blob_ref"]:
+                content = self.raw.get_blob(row["blob_ref"]) or content
+            out["raw"] = {"content": content, "meta": (rec or {}).get("meta")}
+        return out
+
+    # ------------------------------------------------------------------ blocks
+    def get_blocks(self, client: Client, scope: str | None = None) -> list[dict]:
+        q, p = "SELECT block_id, scope, label, text, char_limit, locked, version, updated_by, updated_at FROM block", ()
+        if scope:
+            q += " WHERE scope=?"
+            p = (scope,)
+        return [dict(r) for r in self.db.query(q, p)]
+
+    def put_block(self, client: Client, block_id: str, text: str) -> dict:
+        row = self.db.query_one("SELECT * FROM block WHERE block_id=?", (block_id,))
+        if row is None:
+            raise not_found("block", block_id=block_id)
+        if row["locked"] and not (client.user_facing and client.can_admin):
+            raise scope_denied("block is locked: only the owner (UI) may change it")
+        return self.db.write(lambda c: blockstore.upsert(c, row["scope"], row["label"], text,
+                                                         char_limit=row["char_limit"], locked=bool(row["locked"]),
+                                                         updated_by=client.client_id))
+
+    # ------------------------------------------------------------------ views, stats, health, backup
+    def render_views(self) -> list[str]:
+        return [str(p) for p in render.render_all(self.db.read(), self.paths.views_dir)]
+
+    def health(self) -> dict:
+        backlog = self.db.query_one("SELECT COALESCE(SUM(unobserved_tokens),0) t FROM stream WHERE status='open'")["t"]
+        return {"ok": True, "version": __version__, "vault": "not_initialised", "worker": "stopped",
+                "backlog_tokens": backlog, "gear_available": [0], "mode": self.paths.mode}
+
+    def stats(self) -> dict:
+        q = self.db.query_one
+        counts = {t: q(f"SELECT COUNT(*) c FROM {t}")["c"] for t in
+                  ("stream", "event_index", "memory", "task", "artifact", "command_run", "open_error", "routine",
+                   "job", "review_item")}
+        return {"counts": counts, "writer_queue": self.db.pending_writes, "started_at": self.started_at,
+                "metrics": self.metrics.summary(), "health": self.health()}
+
+    def backup(self) -> Path:
+        d = self.paths.backups_dir / "daily"
+        dest = d / f"memory-{timeutil.now().strftime('%Y%m%d')}.db"
+        self.db.backup_to(dest)
+        files = sorted(d.glob("memory-2*.db"))
+        for old in files[:-7]:
+            old.unlink(missing_ok=True)
+        return dest
+
+    def close_idle_streams(self, hours: int = 24) -> int:
+        from datetime import timedelta
+        cutoff = timeutil.iso(timeutil.now() - timedelta(hours=hours))
+
+        def _w(conn):
+            rows = conn.execute(
+                "SELECT s.stream_id FROM stream s WHERE s.status='open' AND COALESCE((SELECT MAX(ts) FROM event_index "
+                "WHERE stream_id=s.stream_id), s.opened_at) < ?", (cutoff,)).fetchall()
+            for r in rows:
+                conn.execute("UPDATE stream SET status='abandoned', closed_at=? WHERE stream_id=?",
+                             (timeutil.now_iso(), r["stream_id"]))
+            return len(rows)
+
+        return self.db.write(_w)
+
+    # ------------------------------------------------------------------ spool (plan 10.3)
+    def drain_spool(self) -> int:
+        n = 0
+        for f in sorted(self.paths.spool_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime):
+            client = self._client_by_name(f.name)
+            if client is None:
+                continue
+            ok = True
+            for line in f.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    body = json.loads(line)
+                    self.ingest.ingest(client, body)
+                    n += 1
+                except ApiError as e:
+                    if e.status in (404, 403, 409, 400):  # permanent: drop the line, keep going
+                        continue
+                    ok = False
+                    break
+                except (ValueError, KeyError):
+                    continue
+            if ok:
+                f.unlink(missing_ok=True)
+        return n
+
+    def _client_by_name(self, filename: str) -> Client | None:
+        stem = filename[:-len(".jsonl")]
+        parts = stem.rsplit("-", 2)  # <client>-<pid>-<ulid>
+        cid = parts[0] if len(parts) == 3 else stem
+        row = self.db.query_one("SELECT * FROM api_client WHERE client_id=? AND revoked_at IS NULL", (cid,))
+        if row is None:
+            return None
+        return Client(row["client_id"], json.loads(row["read_scopes_json"]), json.loads(row["write_scopes_json"]),
+                      bool(row["user_facing"]), bool(row["can_admin"]), bool(row["is_internal"]))
+
+
+def create_service(workspace: str | None = None, env=None) -> MemoryService:
+    env = os.environ if env is None else env
+    p = pathsmod.resolve(env=env, workspace_override=workspace)
+    cfg = cfgmod.load_config(p.workspace, env=env)
+    return MemoryService(p, cfg)

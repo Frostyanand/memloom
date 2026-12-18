@@ -142,3 +142,27 @@ def test_stream_counters(stack):
     assert st["last_seq"] == 2 and st["unobserved_tokens"] > 0
     th = stack.db.query_one("select filtered_text, flags from event_index where kind='thinking'")
     assert th["filtered_text"] == "" and "thinking" in th["flags"]
+
+
+def test_crash_recovery_reindexes_orphan_raw_lines(stack):
+    """A raw line written before the DB commit (crash in between) is re-indexed on startup, exactly once."""
+    s = stack.open(task_id="tk_r")["stream_id"]
+    stack.ev(s, "user", "first")
+    st = stack.db.query_one("select raw_path from stream where stream_id=?", (s,))
+    # simulate crash: raw line appended, index row never committed (+ a torn trailing write)
+    stack.raw.append(st["raw_path"], {"v": 1, "event_id": "ev_ORPHAN", "stream_id": s, "seq": 2,
+                                      "ts": "2026-12-18T10:00:00.000Z", "ingested_at": "2026-12-18T10:00:00.001Z",
+                                      "module": "dev", "role": "tool_call", "kind": "tool_call", "trust": "S2",
+                                      "privacy": "normal", "content": "", "blob_ref": None,
+                                      "meta": {"tool_name": "write", "args": {"path": "orphan.py"}}, "idem_key": "o1"})
+    stack.raw.close()
+    with open(stack.ws / st["raw_path"], "ab") as f:
+        f.write(b'{"v":1,"event_id":"ev_TORN","partial')
+    stats = stack.ingest.recover()
+    assert stats["reindexed"] == 1 and stats["torn_repaired"] == 1
+    assert stack.db.query_one("select count(*) c from event_index")["c"] == 2
+    assert stack.db.query_one("select path, action from artifact")["path"] == "orphan.py"
+    assert stack.ingest.recover()["reindexed"] == 0  # idempotent
+    # the stream continues cleanly after repair: new event gets seq 3 ... (last_seq was advanced by the index stage)
+    r = stack.ev(s, "user", "after")
+    assert r["seq"] == 3

@@ -1,0 +1,274 @@
+"""FastAPI application factory (plan 19). Blocking service calls run in FastAPI's threadpool (sync handlers)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Header, Request
+from fastapi.responses import JSONResponse
+from sse_starlette.sse import EventSourceResponse
+
+from memfab import ids
+from memfab.api import schemas as S
+from memfab.auth import Client, ScopeDenied
+from memfab.errors import ApiError, scope_denied, unauthorized
+from memfab.service import MemoryService, __version__, create_service
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
+
+
+def create_app(service: MemoryService | None = None, *, workspace: str | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        svc = service or create_service(workspace)
+        app.state.svc = svc
+        app.state.stop_event = asyncio.Event()
+        task = asyncio.create_task(_maintenance(svc, app.state.stop_event))
+        try:
+            yield
+        finally:
+            app.state.stop_event.set()
+            task.cancel()
+            svc.close()
+
+    app = FastAPI(title="Jarvis Memory Fabric", version=__version__, lifespan=lifespan)
+    app.state.shutdown_cb = None
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        rid = ids.new_id("rv")
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].lower() if not (request.headers.get("host") or "").startswith("[") \
+            else (request.headers.get("host") or "").split("]")[0] + "]"
+        if host and host not in LOOPBACK_HOSTS:
+            return JSONResponse({"error": {"code": "forbidden_host", "message": "loopback only"}}, status_code=403)
+        t0 = time.perf_counter()
+        try:
+            resp = await call_next(request)
+        except ApiError as e:  # pragma: no cover - handled by handler
+            resp = JSONResponse(e.body(), status_code=e.status)
+        resp.headers["X-Memfab-Request-Id"] = rid
+        svc = getattr(request.app.state, "svc", None)
+        if svc is not None:
+            svc.metrics.record(_metric_name(request), (time.perf_counter() - t0) * 1000)
+        return resp
+
+    @app.exception_handler(ApiError)
+    async def _api_err(request: Request, e: ApiError):
+        return JSONResponse(e.body(), status_code=e.status)
+
+    @app.exception_handler(ScopeDenied)
+    async def _scope_err(request: Request, e: ScopeDenied):
+        return JSONResponse(scope_denied(str(e), namespace=e.namespace).body(), status_code=403)
+
+    def svc_of(request: Request) -> MemoryService:
+        return request.app.state.svc
+
+    def current(request: Request, authorization: str | None = Header(default=None)) -> Client:
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise unauthorized()
+        c = svc_of(request).authenticate(authorization[7:].strip())
+        if c is None:
+            raise unauthorized()
+        return c
+
+    def admin(client: Client = Depends(current)) -> Client:
+        if not client.can_admin:
+            raise scope_denied("admin only")
+        return client
+
+    # ---------------------------------------------------------------- health
+    @app.get("/health")
+    def health(request: Request):
+        return svc_of(request).health()
+
+    # ---------------------------------------------------------------- streams & events
+    @app.post("/v1/streams")
+    def open_stream(body: S.StreamOpen, request: Request, c: Client = Depends(current)):
+        return svc_of(request).open_stream(c, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/streams/{stream_id}/close")
+    def close_stream(stream_id: str, body: S.StreamClose, request: Request, c: Client = Depends(current)):
+        return svc_of(request).close_stream(c, stream_id, body.status)
+
+    @app.get("/v1/streams/{stream_id}")
+    def get_stream(stream_id: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).get_stream(c, stream_id)
+
+    @app.post("/v1/events", status_code=202)
+    def post_events(body: S.EventBatch | S.EventIn, request: Request, c: Client = Depends(current)):
+        return svc_of(request).log_events(c, body.model_dump(exclude_none=True, exclude_unset=False))
+
+    # ---------------------------------------------------------------- tasks
+    @app.post("/v1/tasks")
+    def create_task(body: S.TaskCreate, request: Request, c: Client = Depends(current)):
+        return svc_of(request).create_task(c, body.model_dump(exclude_none=True))
+
+    @app.get("/v1/tasks")
+    def list_tasks(request: Request, namespace: str | None = None, status: str | None = None,
+                   c: Client = Depends(current)):
+        return {"tasks": svc_of(request).list_tasks(c, namespace, status)}
+
+    @app.get("/v1/tasks/{task_id}")
+    def get_task(task_id: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).get_task(c, task_id)
+
+    @app.patch("/v1/tasks/{task_id}")
+    def patch_task(task_id: str, body: S.TaskPatch, request: Request, c: Client = Depends(current)):
+        return svc_of(request).patch_task(c, task_id, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/tasks/{task_id}/checkpoint")
+    def checkpoint(task_id: str, body: S.Checkpoint, request: Request, c: Client = Depends(current)):
+        return svc_of(request).checkpoint(c, task_id, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/tasks/{task_id}/handoff")
+    def handoff(task_id: str, body: S.Handoff, request: Request, c: Client = Depends(current)):
+        return svc_of(request).handoff(c, task_id, body.model_dump(exclude_none=True))
+
+    @app.get("/v1/handoffs/{handoff_id}")
+    def get_handoff(handoff_id: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).get_handoff(c, handoff_id)
+
+    # ---------------------------------------------------------------- routines
+    @app.post("/v1/routines")
+    def create_routine(body: S.RoutineCreate, request: Request, c: Client = Depends(current)):
+        return svc_of(request).create_routine(c, body.model_dump(exclude_none=True))
+
+    @app.get("/v1/routines/{routine_id}")
+    def get_routine(routine_id: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).get_routine(c, routine_id)
+
+    @app.post("/v1/routines/{routine_id}/runs")
+    def start_run(routine_id: str, body: S.RunStart, request: Request, c: Client = Depends(current)):
+        return svc_of(request).start_run(c, routine_id, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/routines/{routine_id}/runs/{stream_id}/finish")
+    def finish_run(routine_id: str, stream_id: str, body: S.RunFinish, request: Request, c: Client = Depends(current)):
+        return svc_of(request).finish_run(c, routine_id, stream_id, body.model_dump(exclude_none=True))
+
+    # ---------------------------------------------------------------- retrieval
+    @app.post("/v1/context")
+    def context(body: S.ContextReq, request: Request, c: Client = Depends(current)):
+        return svc_of(request).context(c, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/recall")
+    def recall(body: S.RecallReq, request: Request, c: Client = Depends(current)):
+        return svc_of(request).recall(c, body.model_dump(exclude_none=True))
+
+    @app.get("/v1/memories/{ident}")
+    def expand(ident: str, request: Request, depth: str = "item", c: Client = Depends(current)):
+        return svc_of(request).expand(c, ident, depth)
+
+    @app.get("/v1/blocks")
+    def blocks(request: Request, scope: str | None = None, c: Client = Depends(current)):
+        return {"blocks": svc_of(request).get_blocks(c, scope)}
+
+    @app.put("/v1/blocks/{block_id}")
+    def put_block(block_id: str, body: S.BlockPut, request: Request, c: Client = Depends(current)):
+        return svc_of(request).put_block(c, block_id, body.text)
+
+    # ---------------------------------------------------------------- SSE
+    @app.get("/v1/subscribe")
+    async def subscribe(request: Request, scopes: str | None = None, c: Client = Depends(current)):
+        svc = svc_of(request)
+        wanted = [s for s in (scopes or "").split(",") if s]
+
+        def allowed(ev: dict) -> bool:
+            ns = ev.get("namespace")
+            if ns is None:
+                return c.can_admin or True
+            return c.can_read(ns)
+
+        q, entry = svc.bus.subscribe(allowed)
+
+        async def gen():
+            try:
+                yield {"event": "hello", "data": json.dumps({"ok": True})}
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        ev = await asyncio.wait_for(q.get(), timeout=15)
+                        yield {"event": ev.get("type", "message"), "data": json.dumps(ev)}
+                    except asyncio.TimeoutError:
+                        yield {"event": "ping", "data": "{}"}
+            finally:
+                svc.bus.unsubscribe(entry)
+
+        return EventSourceResponse(gen())
+
+    # ---------------------------------------------------------------- admin
+    @app.get("/v1/stats")
+    def stats(request: Request, c: Client = Depends(admin)):
+        return svc_of(request).stats()
+
+    @app.post("/v1/admin/clients")
+    def issue_client(body: S.ClientIssue, request: Request, c: Client = Depends(admin)):
+        token = svc_of(request).registry.issue(body.client_id, body.read, body.write, user_facing=body.user_facing,
+                                               can_admin=body.can_admin)
+        return {"client_id": body.client_id, "token": token}
+
+    @app.get("/v1/admin/clients")
+    def list_clients(request: Request, c: Client = Depends(admin)):
+        return {"clients": svc_of(request).registry.list()}
+
+    @app.delete("/v1/admin/clients/{client_id}")
+    def revoke_client(client_id: str, request: Request, c: Client = Depends(admin)):
+        svc_of(request).registry.revoke(client_id)
+        return {"ok": True}
+
+    @app.post("/v1/admin/backup")
+    def backup(request: Request, c: Client = Depends(admin)):
+        return {"path": str(svc_of(request).backup())}
+
+    @app.post("/v1/admin/views/render")
+    def views(request: Request, c: Client = Depends(admin)):
+        return {"files": svc_of(request).render_views()}
+
+    @app.post("/v1/admin/shutdown")
+    def shutdown(request: Request, c: Client = Depends(admin)):
+        cb = request.app.state.shutdown_cb
+        if cb:
+            cb()
+        return {"ok": True}
+
+    return app
+
+
+def _metric_name(request: Request) -> str:
+    p = request.url.path
+    if p == "/v1/events":
+        return "ingest"
+    if p == "/v1/recall":
+        return "recall_http"
+    if p == "/v1/context":
+        return "context_http"
+    return "other"
+
+
+async def _maintenance(svc: MemoryService, stop: asyncio.Event) -> None:
+    """Delta flush (1 s), spool drain (30 s), idle-stream close + WAL checkpoint + backup (hourly/daily)."""
+    loop = asyncio.get_running_loop()
+    tick = 0
+    last_backup_day = ""
+    while not stop.is_set():
+        try:
+            await asyncio.sleep(1.0)
+            tick += 1
+            await loop.run_in_executor(None, svc.ingest.flush_deltas)
+            if tick % 30 == 0:
+                await loop.run_in_executor(None, svc.drain_spool)
+            if tick % 3600 == 0:
+                await loop.run_in_executor(None, svc.close_idle_streams)
+                await loop.run_in_executor(None, svc.db.checkpoint)
+            from memfab import timeutil
+            day = timeutil.now().strftime("%Y%m%d")
+            if tick % 600 == 0 and day != last_backup_day:
+                await loop.run_in_executor(None, svc.backup)
+                last_backup_day = day
+        except asyncio.CancelledError:
+            break
+        except Exception:  # keep the loop alive
+            import logging
+            logging.getLogger("memfab.maint").exception("maintenance tick failed")
