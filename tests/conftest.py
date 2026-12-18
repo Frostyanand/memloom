@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from memfab import timeutil
@@ -152,3 +154,32 @@ def live(tmp_path):
     lv = Live(tmp_path)
     yield lv
     lv.stop()
+
+
+# ----------------------------------------------------------------- plan 25.2: PrivateStr registry guard
+@pytest.fixture(autouse=True)
+def _private_str_never_left_the_device():
+    """Every FakeCloudRouter created during a test is checked at teardown: no registered PrivateStr may appear in any
+    request body it stored."""
+    from memfab.sched import egress
+    from tests.fakes import servers
+
+    made: list = []
+    orig = servers.FakeCloudRouter.__init__
+
+    def init(self, *a, **k):
+        orig(self, *a, **k)
+        made.append(self)
+
+    servers.FakeCloudRouter.__init__ = init
+    egress.track_private(True)
+    try:
+        yield
+        reg = egress.registry()
+        for r in made:
+            blob = r.all_text()
+            leaked = [x for x in reg if x in blob or json.dumps(x, ensure_ascii=False)[1:-1] in blob]
+            assert not leaked, f"PrivateStr leaked to the cloud router: {leaked[:3]}"
+    finally:
+        servers.FakeCloudRouter.__init__ = orig
+        egress.track_private(False)

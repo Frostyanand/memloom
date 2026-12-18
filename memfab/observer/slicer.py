@@ -84,12 +84,15 @@ def _local(ts: str, tz) -> str:
 
 
 def build_slice(conn: sqlite3.Connection, stream_id: str, *, max_tokens: int, cfg, recent_n: int | None = None,
-                header_budget: int = 600) -> Slice | None:
+                header_budget: int = 600, after_seq: int | None = None, upto_seq: int | None = None) -> Slice | None:
+    """`after_seq`/`upto_seq` select a seq range (upgrade pass: upgraded_seq < seq <= observed_seq); by default the
+    slice starts after the observed cursor."""
     st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (stream_id,)).fetchone()
     if st is None:
         return None
-    rows = conn.execute("SELECT * FROM event_index WHERE stream_id=? AND seq>? AND filtered_text<>'' ORDER BY seq",
-                        (stream_id, st["observed_seq"])).fetchall()
+    rows = conn.execute("SELECT * FROM event_index WHERE stream_id=? AND seq>? AND seq<=? AND filtered_text<>'' ORDER BY seq",
+                        (stream_id, st["observed_seq"] if after_seq is None else after_seq,
+                         upto_seq if upto_seq is not None else 1 << 60)).fetchall()
     if not cfg.observer.include_thinking:
         rows = [r for r in rows if "thinking" not in (r["flags"] or "").split(",")]
     if not rows:
@@ -125,7 +128,7 @@ def build_slice(conn: sqlite3.Connection, stream_id: str, *, max_tokens: int, cf
     scope_sql, scope_p = ("(stream_id=? OR task_id=?)", (stream_id, st["task_id"])) if st["task_id"] \
         else ("stream_id=?", (stream_id,))
     recent = conn.execute(f"SELECT mem_id, text FROM memory WHERE {scope_sql} AND status IN ('active','tentative') "
-                          "ORDER BY recorded_at DESC LIMIT ?", (*scope_p, recent_n or cfg.observer.recent_obs_in_prompt)).fetchall()
+                          "ORDER BY recorded_at DESC LIMIT ?", (*scope_p, cfg.observer.recent_obs_in_prompt if recent_n is None else recent_n)).fetchall()
     obs_map = {}
     obs_lines = []
     for n, r in enumerate(reversed(recent), 1):

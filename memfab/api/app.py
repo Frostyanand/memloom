@@ -113,6 +113,18 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
     def internal_fail(job_id: str, body: dict, request: Request, c: Client = Depends(worker_only)):
         return svc_of(request).job_fail(job_id, body)
 
+    @app.get("/internal/v1/stop")
+    def internal_stop(request: Request, gear: int = 1, c: Client = Depends(worker_only)):
+        return svc_of(request).stop_signal(gear)
+
+    @app.post("/internal/v1/egress/check")
+    def egress_check(body: dict, request: Request, c: Client = Depends(worker_only)):
+        return svc_of(request).egress_check(body)
+
+    @app.post("/internal/v1/gear2/unavailable")
+    def gear2_unavailable(body: dict, request: Request, c: Client = Depends(worker_only)):
+        return svc_of(request).gear2_unavailable(body)
+
     @app.post("/internal/v1/apply/observation")
     def internal_apply(body: dict, request: Request, c: Client = Depends(worker_only)):
         return svc_of(request).apply_observation(body)

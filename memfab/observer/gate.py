@@ -134,10 +134,11 @@ def apply_observation(conn, gi: GateInput, cfg) -> GateResult:
             _apply_op(conn, gi, st, op, res)
 
     # step 19: stream cursor
-    conn.execute("UPDATE stream SET observed_seq=MAX(observed_seq, ?), unobserved_tokens=MAX(0, unobserved_tokens-?) "
-                 "WHERE stream_id=?", (gi.to_seq, max(gi.slice_tokens, 0), gi.stream_id))
-    if gi.upgrade:
+    if gi.upgrade:                       # a re-observation never moves the observe cursor or the backlog counter
         conn.execute("UPDATE stream SET upgraded_seq=MAX(upgraded_seq, ?) WHERE stream_id=?", (gi.to_seq, gi.stream_id))
+    else:
+        conn.execute("UPDATE stream SET observed_seq=MAX(observed_seq, ?), unobserved_tokens=MAX(0, unobserved_tokens-?) "
+                     "WHERE stream_id=?", (gi.to_seq, max(gi.slice_tokens, 0), gi.stream_id))
     # step 21: gist is not an item
     if obs.stream_gist.strip():
         conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?,?)",
@@ -265,6 +266,22 @@ def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: 
             if row["object_text"] and M.norm_loose(row["object_text"]) != M.norm_loose(it.object) \
                     and all(o["mem_id"] != row["mem_id"] for o in olds):
                 olds.append(row)
+    if gi.upgrade and olds:
+        # upgrade-pass rule (plan 12.7): an earlier observation of THIS slice by another model that is contradicted in
+        # the same slot is not replaced, it is marked disputed for the fidelity job; the new item is added normally.
+        slice_events = set(gi.slice_map.values())
+        keep = []
+        for o in olds:
+            src = {r["event_id"] for r in conn.execute("SELECT event_id FROM provenance WHERE mem_id=?", (o["mem_id"],))}
+            if (o["extractor"] or "").startswith("observer") and o["extractor"] != gi.extractor and src & slice_events:
+                if o["status"] in ("active", "tentative"):
+                    M.set_status(conn, o["mem_id"], "disputed")
+                    M.add_review(conn, "conflict", [o["mem_id"]],
+                                 f"Gear-2 re-observation contradicts an earlier item: {it.text[:160]}", gi.run_id)
+                    res.disputed.append(o["mem_id"])
+            else:
+                keep.append(o)
+        olds = keep
     has_s0 = any(r["trust"] == "S0" for r in usable)
     status = "tentative" if tentative else "active"
     blocked_by: list = []

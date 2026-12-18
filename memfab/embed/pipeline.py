@@ -198,6 +198,8 @@ class EmbedPipeline:
             dup_rowid = r["rid"] if o_is_canon else rid
             evs = [x["event_id"] for x in conn.execute("SELECT event_id FROM provenance WHERE mem_id=?", (dup["mem_id"],))]
             M.reinforce(conn, canon["mem_id"], evs)
+            if (canon["extractor"] or "") != (dup["extractor"] or "") and (dup["extractor"] or "").startswith("observer"):
+                conn.execute("UPDATE memory SET confidence=MAX(confidence, 0.85) WHERE mem_id=?", (canon["mem_id"],))
             M.supersede(conn, dup["mem_id"], canon["mem_id"])
             self.index.remove(conn, dup_rowid)
             conn.execute("UPDATE embedding_meta SET in_index=0 WHERE mem_id=?", (dup["mem_id"],))

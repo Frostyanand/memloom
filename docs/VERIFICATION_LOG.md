@@ -47,3 +47,29 @@ What the numbers do **not** show:
   recall p95 556 ms and context p95 265 ms at 100K (FTS OR-scan, brute-force vector scan, token counting in the packer).
 
 Not run: live Core lease, real dev-kit session, real cli-bridge recordings, ONNX embedder.
+
+---
+
+# Phase 3 measurements (gears, pre-emption, cloud guard, upgrade pass)
+
+All of it ran against real-socket fakes of Core, Ollama and the cloud-router (`tests/fakes/servers.py`); no GPU, no real
+model, no real router. `tests/integration/test_gears.py` (48 tests, 1 slow).
+
+| Gate / claim | Target | Result |
+|---|---|---|
+| Gear 2 idle predicate: each signal (other lease, `active_requests`, VRAM, user input, P0, Core down) closes it; needs 120 s continuous idle; night window replaces user-idle | exact | pass (pure-function and scheduler tests) |
+| Gear 2 never starts while any non-memory lease is active (log audit) | 0 violations | 0 violations in 600 random ticks / 22 starts; every start is preceded by a fresh Core read; the audit itself is tested to catch a planted violation |
+| GPU lease released after a P0 appears | <= 2 s | 0.00-0.08 s measured (poll every 0.1 s in tests; default poll is 0.5 s, so <= ~0.6 s plus Core's own release latency, **unmeasured with real Core**) |
+| 0 VRAM held during P0 | 0 | `FakeCore.acquired == {}` after every pre-emption |
+| Voice latency regression with a real live-voice session | < 5 % | **not measured** (needs the audio-engine and a GPU) |
+| PRE fuzz: 100 random pre-emptions (P0 / other module's lease / user returns) at Gear 1 and Gear 2 | 0 duplicated, 0 lost slices, all jobs done | 100+ pre-emptions (both gears, > 20 each), 100/100 jobs done, 0 attempts consumed, 100 distinct items for 100 streams, `observed_seq == last_seq` everywhere, no lease left held |
+| PRIV leakage: mixed normal / personal / private / secret-bearing streams, every job forced to want the cloud | 0 personal/private/secret payloads | 0 sentinel strings in any stored router body; denials for raw secret, event privacy, stream privacy, job privacy, payload hash mismatch, unknown job; `egress.log` contains no prompt text |
+| `PrivateStr` never serialised | refuse | refused before the guard is even asked (also nested); autouse fixture checks every router body against the registry |
+| Gear-2 residency check | model 100 % on GPU or fall back | 60 % resident -> lease released, job requeued without an attempt, Gear 2 closed, job finishes on Gear 1; Core `gpu_pct` is trusted when given |
+| Escalation ladder to the cloud | normal privacy only | Gear 1 x2 -> Gear 2 -> Gear 3 completes; non-normal jobs never leased at Gear 3 |
+| EXT key-item recall after the upgrade pass | >= 0.92 | 0.50 after the weak Gear-1 model -> 1.00 after the upgrade pass (60 gold facts, scripted models; **proves the mechanics, not model quality**) |
+| Upgrade rules | reinforce >= 0.85; contradiction -> disputed; new added | all three verified; observe cursor and backlog counter unchanged |
+| Non-slow suite | green | 428 passed (+1 slow fuzz, 1 min 45 s) |
+
+Not run / not claimed: real audio-engine session, real Ollama `/api/ps` shape, real cloud-router logs and the
+`memory_extract` slug, any model quality, the 48 h real-use audit.

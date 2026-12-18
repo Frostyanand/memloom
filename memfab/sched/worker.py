@@ -13,7 +13,10 @@ from typing import Callable
 
 import httpx
 
-from memfab.sched.core_client import BusyWithP0, CoreError, CoreUnavailable
+from memfab.sched.cloud import CloudClient
+from memfab.sched.core_client import BusyWithP0, CoreError, CoreUnavailable, InsufficientRam
+from memfab.sched.egress import EgressDenied
+from memfab.sched.idle import OWN_MODULE
 from memfab.sched.llm import LlmBadOutput, LlmError, LlmTimeout, OllamaClient
 
 log = logging.getLogger("memfab.worker")
@@ -121,17 +124,24 @@ class Outcome:
 class Worker:
     def __init__(self, api: ApiClient, runtime, cfg, *, llm_factory: Callable[[str], OllamaClient] = OllamaClient,
                  monitor: BackoffMonitor | None = None, gears: tuple[int, ...] = (1,),
+                 cloud_factory: Callable | None = None,
                  now: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.api, self.runtime, self.cfg = api, runtime, cfg
         self.llm_factory, self.monitor, self.gears = llm_factory, monitor, list(gears)
         self.now, self.sleep = now, sleep
         self.lease: dict | None = None
+        self.lease_gear: int | None = None
         self.llm: OllamaClient | None = None
+        self.cloud: CloudClient | None = None
+        self.cloud_factory = cloud_factory or (lambda guard: CloudClient(cfg.cloud.router_url, cfg.cloud.slug,
+                                                                         cfg.cloud.fallback_slug, guard))
+        self._last_stop_poll = 0.0
         self.last_hb = 0.0
         self.last_work = now()
         self.threads = auto_threads(cfg)
         self._cancel = threading.Event()
-        self.stats = {"done": 0, "failed": 0, "preempted": 0}
+        self.stats = {"done": 0, "failed": 0, "preempted": 0, "gear2_fallbacks": 0, "egress_denied": 0,
+                      "last_release_sec": None}
 
     # ------------------------------------------------------------------ lease management
     def own_pids(self) -> list[int]:
@@ -139,21 +149,57 @@ class Worker:
         return [int(pid)] if pid else []
 
     def _ensure_lease(self, gear: int) -> None:
-        if self.lease is not None:
+        """Gear 1: CPU lease (priority 15). Gear 2: GPU lease (priority 20), verified 100 % resident. Gear 3: none."""
+        if gear >= 3:
+            self.release()
+            if self.cloud is None:
+                self.cloud = self.cloud_factory(self._egress_guard)
             return
+        if self.lease is not None and self.lease_gear == gear:
+            return
+        self.release()
         c = self.cfg
-        self.lease = self.runtime.acquire(c.models.observer_gear1, priority=c.core.lease_priority_gear1,
-                                          num_ctx=c.models.gear1_num_ctx, cpu_only=True,
-                                          ttl_sec=max(60, c.core.heartbeat_sec * 6))
+        if gear == 2:
+            self.lease = self.runtime.acquire(c.models.observer_gear2, priority=c.core.lease_priority_gear2,
+                                              num_ctx=c.models.gear2_num_ctx, cpu_only=False,
+                                              ram_est_mb=2000, vram_est_mb=c.gear2.model_vram_mb,
+                                              ttl_sec=max(60, c.core.heartbeat_sec * 6))
+        else:
+            self.lease = self.runtime.acquire(c.models.observer_gear1, priority=c.core.lease_priority_gear1,
+                                              num_ctx=c.models.gear1_num_ctx, cpu_only=True,
+                                              ttl_sec=max(60, c.core.heartbeat_sec * 6))
+        self.lease_gear = gear
         self.llm = self.llm_factory(self.lease["endpoint_url"])
         self.last_hb = self.now()
 
+    def _gpu_resident(self) -> bool:
+        """Plan 15.4: DeltaNet models degrade badly when split, so Gear 2 needs the model 100 % on the GPU."""
+        if not self.cfg.gear2.require_full_gpu:
+            return True
+        pct = (self.lease or {}).get("gpu_pct")
+        if pct is not None:
+            return float(pct) >= 100.0
+        model = self.cfg.models.observer_gear2
+        try:
+            self.llm.load(model)
+            return self.llm.resident_on_gpu(model)
+        except (LlmError, Exception):  # noqa: BLE001 - cannot prove residency -> treat as not resident
+            return False
+
+    def _egress_guard(self, job_id: str, kind: str, messages: list[dict]) -> None:
+        r = self.api.post("/internal/v1/egress/check", {"job_id": job_id, "kind": kind, "messages": messages})
+        if not r.get("ok"):
+            raise EgressDenied(r.get("reason", "denied"))
+
     def release(self) -> None:
+        if self.cloud is not None:
+            self.cloud.close()
+            self.cloud = None
         if self.lease is not None:
             try:
                 self.runtime.release(self.lease["lease_id"])
             finally:
-                self.lease = None
+                self.lease, self.lease_gear = None, None
                 if self.llm is not None:
                     self.llm.close()
                     self.llm = None
@@ -195,15 +241,64 @@ class Worker:
         gear = work["gear"]
         try:
             self._ensure_lease(gear)
+            if gear == 2 and not self._gpu_resident():
+                self.release()
+                self._gear2_unavailable("model not 100% on GPU", 1800)
+                self.stats["gear2_fallbacks"] += 1
+                self.api.post(f"/internal/v1/jobs/{job['job_id']}/fail", {"kind": "preempted", "gear": gear,
+                                                                           "error": "gear2: not fully on GPU"})
+                return Outcome("preempted", "gear2 not fully on GPU; falling back to gear 1")
         except BusyWithP0:
+            self.release()
             self.api.post(f"/internal/v1/jobs/{job['job_id']}/fail", {"kind": "preempted", "gear": gear, "error": "P0"})
             self.stats["preempted"] += 1
             return Outcome("preempted", "busy_with_p0 at acquire")
+        except InsufficientRam as e:
+            self.release()
+            if gear == 2:
+                self._gear2_unavailable(f"insufficient resources: {e}", 600)
+                self.stats["gear2_fallbacks"] += 1
+            self.api.post(f"/internal/v1/jobs/{job['job_id']}/fail", {"kind": "preempted", "gear": gear,
+                                                                       "error": f"no lease: {e}"})
+            return Outcome("idle", f"no lease: {e}")
         except CoreError as e:
+            self.release()
+            if gear == 2:
+                self._gear2_unavailable(f"core error: {e}", 300)
             self.api.post(f"/internal/v1/jobs/{job['job_id']}/fail", {"kind": "preempted", "gear": gear,
                                                                        "error": f"no lease: {e}"})
             return Outcome("idle", f"no lease: {e}")
         return self._run_job(job["job_id"], gear, work)
+
+    def _gear2_unavailable(self, reason: str, seconds: float) -> None:
+        try:
+            self.api.post("/internal/v1/gear2/unavailable", {"reason": reason, "seconds": seconds})
+        except httpx.HTTPError:
+            pass
+
+    def _should_stop(self, job_id: str, gear: int) -> str | None:
+        """Everything that must interrupt a running job; polled every `gear2.stop_poll_sec` (plan 15.4 pre-emption)."""
+        if not self._heartbeat(job_id):
+            return "heartbeat"
+        if gear <= 2 and hasattr(self.runtime, "leases"):
+            try:
+                leases = self.runtime.leases()
+            except CoreError:
+                leases = []
+            if any(l.get("protected_p0") for l in leases):
+                return "p0"
+            if gear == 2 and any(l.get("module") != OWN_MODULE for l in leases):
+                return "other_lease"
+        if gear == 2 and self.now() - self._last_stop_poll >= 1.0:
+            self._last_stop_poll = self.now()
+            try:
+                if self.api.get("/internal/v1/stop", gear=gear).get("stop"):
+                    return "api_stop"
+            except httpx.HTTPError:
+                pass
+        if self.monitor is not None and gear <= 1 and self.monitor.update():
+            return "backoff"
+        return None
 
     def _run_job(self, job_id: str, gear: int, work: dict) -> Outcome:
         opts = dict(work["options"])
@@ -211,35 +306,55 @@ class Worker:
             opts.update(num_gpu=0, num_thread=self.threads)
         box: dict = {}
         self._cancel.clear()
+        poll = max(0.05, float(self.cfg.gear2.stop_poll_sec))
 
         def call():
             try:
-                box["res"] = self.llm.chat_json(work["model"], work["messages"], work["schema"], opts,
-                                                timeout=work["time_limit_sec"])
+                if gear >= 3:
+                    box["res"] = self.cloud.chat_json(work["messages"], work["schema"], job_id=job_id,
+                                                      kind=work.get("kind", "observe"), timeout=work["time_limit_sec"])
+                else:
+                    box["res"] = self.llm.chat_json(work["model"], work["messages"], work["schema"], opts,
+                                                    timeout=work["time_limit_sec"])
             except Exception as e:  # noqa: BLE001 - reported below
                 box["err"] = e
 
         th = threading.Thread(target=call, daemon=True)
         th.start()
         while th.is_alive():
-            th.join(timeout=0.5)
+            th.join(timeout=poll)
             if not th.is_alive():
                 break
-            stop = False
             try:
-                stop = not self._heartbeat(job_id)
+                reason = self._should_stop(job_id, gear)
             except Exception:  # noqa: BLE001
-                stop = True
-            if not stop and self.monitor is not None and self.monitor.update():
-                stop = True
-            if stop:
-                self.llm.http.close()                       # aborts the in-flight request
+                reason = "check_error"
+            if reason:
+                t0 = time.monotonic()
+                if gear >= 3:
+                    self.cloud.http.close()
+                else:
+                    self.llm.http.close()                   # aborts the in-flight request
+                if gear == 2:
+                    self.release()                          # GPU first: the lease must be gone within 2 s
+                self.stats["last_release_sec"] = round(time.monotonic() - t0, 3)
+                if self.stats["last_release_sec"] > self.cfg.gear2.release_deadline_sec:
+                    log.warning("pre-emption release took %.2fs (> %.1fs deadline)", self.stats["last_release_sec"],
+                                self.cfg.gear2.release_deadline_sec)
                 th.join(timeout=5)
-                self.llm = self.llm_factory(self.lease["endpoint_url"])
-                self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": "preempted", "gear": gear, "error": "pre-empted"})
+                if gear == 1 and self.lease is not None:
+                    self.llm = self.llm_factory(self.lease["endpoint_url"])
+                elif gear >= 3:
+                    self.cloud = None
+                self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": "preempted", "gear": gear,
+                                                                   "error": f"pre-empted: {reason}"})
                 self.stats["preempted"] += 1
-                return Outcome("preempted")
+                return Outcome("preempted", reason)
         err = box.get("err")
+        if isinstance(err, EgressDenied):
+            self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": "egress_denied", "gear": gear, "error": err.reason})
+            self.stats["egress_denied"] += 1
+            return Outcome("failed", f"egress denied: {err.reason}")
         if err is not None:
             kind = "timeout" if isinstance(err, LlmTimeout) else "error"
             self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": kind, "gear": gear, "error": str(err)[:400]})
@@ -264,7 +379,8 @@ class Worker:
             if out.state in ("done", "failed", "empty", "preempted"):
                 continue
             idle_for = self.now() - self.last_work
-            if self.lease is not None and idle_for >= self.cfg.worker.lease_idle_release_sec:
+            hold = self.cfg.gear2.gpu_idle_release_sec if self.lease_gear == 2 else self.cfg.worker.lease_idle_release_sec
+            if self.lease is not None and idle_for >= hold:
                 self.release()
             if idle_for >= idle_exit and out.state == "idle":
                 break

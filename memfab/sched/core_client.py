@@ -76,11 +76,13 @@ class CoreClient:
 
     # ------------------------------------------------------------------ leases
     def acquire(self, model: str, *, priority: int, num_ctx: int, cpu_only: bool, ram_est_mb: int = 3000,
-                ttl_sec: int = 600) -> dict:
+                ttl_sec: int = 600, vram_est_mb: int = 0) -> dict:
         body = {"module": self.module, "engine": "ollama", "model": model, "domain": "", "num_ctx": num_ctx,
                 "priority": priority, "runtime_preference": "cpu_ram" if cpu_only else "gpu",
                 "require_gpu": not cpu_only, "allow_cpu_fallback": cpu_only, "ttl_sec": ttl_sec,
                 "ram_est_mb": ram_est_mb, "min_ram_mb": ram_est_mb, "preload": False, "wait_timeout_sec": 0}
+        if not cpu_only and vram_est_mb:
+            body["vram_est_mb"] = vram_est_mb
         d = self._call("POST", "/v1/runtime/acquire", body)
         lease = d.get("lease") if isinstance(d.get("lease"), dict) else d
         if not lease.get("lease_id") or not lease.get("endpoint_url"):
@@ -113,6 +115,9 @@ class LocalRuntime:
 
     def reachable(self) -> bool:
         return bool(self.url)
+
+    def leases(self) -> list[dict]:
+        return []
 
     def acquire(self, model: str, **kw) -> dict:
         if not self.url:

@@ -20,8 +20,25 @@ standalone_gpu = false
 [cloud]
 router_url = "http://127.0.0.1:11437"
 slug = "memory_extract"
+fallback_slug = "chat"
+upgrade_on_cloud = false
+timeout_sec = 120
 enabled = true
 allowed_job_kinds = ["reflect_project", "conflict_adjudicate", "rederive_audit", "dead_letter", "eval_judge"]
+
+[gear2]
+idle_hold_sec = 120
+vram_margin_mb = 500
+model_vram_mb = 5000
+require_full_gpu = true
+stop_poll_sec = 0.5
+release_deadline_sec = 2.0
+gpu_idle_release_sec = 30
+backlog_tokens_for_observe = 20000
+
+[upgrade]
+max_per_night = 20
+min_gap_sec = 0
 
 [models]
 observer_gear1 = "qwen3.5:2b"

@@ -61,6 +61,15 @@ class OllamaClient:
         except ValueError as e:
             raise LlmBadOutput("model did not return JSON", raw[:500]) from e
 
+    def load(self, model: str, keep_alive: str = "5m", timeout: float = 120) -> None:
+        """Load the model without generating (Ollama: empty prompt + keep_alive)."""
+        try:
+            r = self.http.post(self.base + "/api/generate", json={"model": model, "keep_alive": keep_alive}, timeout=timeout)
+        except httpx.HTTPError as e:
+            raise LlmError(f"ollama load failed: {type(e).__name__}") from e
+        if r.status_code != 200:
+            raise LlmError(f"ollama load {r.status_code}")
+
     def resident_on_gpu(self, model: str) -> bool:
         """Plan 15.4: Gear 2 only when the model is 100 % on GPU (/api/ps size_vram == size)."""
         r = self.http.get(self.base + "/api/ps", timeout=5)

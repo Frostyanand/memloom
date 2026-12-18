@@ -42,7 +42,7 @@ Rulings:
   `kv jobslice:<job_id>`; the worker returns only the model output.
 * **A near-duplicate merge marks the newer item `superseded`** and reinforces the canonical (older) one.
 * **Lenient normalisation** of nullable Observer fields (fills only nullable/empty keys, never invents content).
-* **Gear 1 only in Phase 2**; Gears 2/3 and the upgrade pass belong to Phase 3.
+* **Gear 1 only in Phase 2**; Gears 2/3 and the upgrade pass were built in Phase 3 (below).
 * **Dev-kit integration ships as a hook script, not as edits to the dev-kit repo** (`clients/python/hooks/`). The plan's
   proxy-side changes (block-aligned masking, proxy logging through `MemFabClient.cs`) are not done: they would edit
   another module's repo. Cost if wrong: the dev-kit proxy does not log its own requests until that patch is applied.
@@ -71,6 +71,70 @@ Results (all measured, see VERIFICATION_LOG): non-slow suite 381 passed; gated s
   has not been run.
 * Dev-kit proxy changes (task 2.11 second half), TMP suite, UI actions (correct/pin/suppress/erase buttons: Phase 6),
   real cli-bridge job recordings, 1,000-trial kill run, TypeScript client.
-* Phases 3-7.
+* Phases 4-7.
 
 * Minors carried from Phase 1: flushed text_deltas use the triggering client's trust; `START.bat` leaves inherited handles open; `write` defaults to `created` for an unseen path unless `meta.existed`; `memfab tap` only prints the jobs dir.
+
+---
+
+# Phase 3 - gears, Core leases, pre-emption, upgrade pass, cloud
+
+Built: `sched/idle.py` (the 15.4 idle predicate as a pure function + `IdleTracker`), `sched/activity.py` (Windows
+`GetLastInputInfo`, night window), `sched/scheduler.py` (gears per tick, Gear-2 re-check, `logs/gear.log`, `audit_gear2`),
+`sched/worker.py` (Gear 2 GPU lease + residency check + fallback, fast pre-emption polling, Gear 3), `sched/egress.py`
+(`PrivateStr`, `EgressGuard`, `logs/egress.log`), `sched/cloud.py` (`CloudClient`), upgrade jobs
+(`observer/triggers.py`, slicer ranges, gate rules), `memfab audit gear2|egress`.
+
+Rulings:
+* **Gear 2 needs the idle predicate to hold for `gear2.idle_hold_sec` (120 s) and is re-checked against Core at the
+  moment each job is handed out**, not only on the 5 s tick. The tick's snapshot can be 5 s old, which would let a job
+  start beside another module's lease. Cost: two extra Core reads per Gear-2 job.
+* **Our own GPU lease is excluded from the predicate and so is the VRAM it occupies**, otherwise loading the model would
+  immediately stop the job that loaded it. A CPU lease of ours does not excuse missing VRAM.
+* **Pre-emption is polled by the worker, not only signalled by the heartbeat.** The 10 s Core heartbeat cannot meet the
+  2 s release target, so during a job the worker reads `/v1/leases` every `gear2.stop_poll_sec` (0.5 s): a P0 lease, or any
+  other module's lease at Gear 2, aborts the HTTP call, releases the GPU lease first and only then tells the API
+  (`preempted`, attempt not counted). A scheduler-side `/internal/v1/stop` covers "user came back" and "Gear 2 closed".
+* **Gear-2 fallback is not a failure.** If the model is not 100 % on the GPU (or Core cannot give VRAM) the job goes back
+  to the queue with no attempt counted, Gear 2 is closed for 30 min (10 min for "insufficient", 5 min for a Core error)
+  and an observe job continues on Gear 1. Upgrade jobs have `min_gear=2` and simply wait.
+* **Observe jobs use Gear 2 only when Gear 2 is open AND the open-stream backlog exceeds 20 000 tokens** (plan 15.7);
+  upgrade and other kinds prefer the highest allowed gear.
+* **Gear 3 eligibility is decided twice**: the queue only leases a job at Gear 3 when its privacy is `normal` and
+  (kind is in `cloud.allowed_job_kinds` or it already escalated to `min_gear=3`); and the API-side `EgressGuard` approves
+  the exact payload (sha256 of the prepared messages, bound at lease time). The worker cannot send anything the API did
+  not prepare. `upgrade` may use the cloud only if the owner sets `cloud.upgrade_on_cloud = true` (default false).
+* **The guard checks the data, not just the flag**: job privacy, every event in the slice, the stream's privacy, every
+  memory item shown in the prompt, a raw-secret re-scan of the final text, and a payload hash match. A denial is
+  permanent for the cloud: the job's `max_gear` drops to 2 and it runs locally, or is dead-lettered with a review item if
+  it can only run in the cloud.
+* **`logs/egress.log` and `logs/gear.log` hold metadata only** (job id, kind, bytes, sha256, decision, reason / lease
+  modules); never prompt text. Denials are logged as well as allows.
+* **`PrivateStr` exists and is enforced at the client**, but nothing creates one yet: the vault arrives in Phase 5. The
+  unit tests and the autouse fixture (registry of every `PrivateStr` value, checked against every body a
+  `FakeCloudRouter` stored) are in place so Phase 5 inherits the guarantee. str concatenation drops the marker, so the
+  value-registry check, not the type check, is what catches an f-string.
+* **Upgrade pass**: `upgrade:<stream>:<from>-<to>` for `upgraded_seq < seq <= observed_seq`, max 20 per night, most recent
+  first, enqueued only inside the night window. A re-observation moves `upgraded_seq` only (never the observe cursor or the
+  backlog counter). Rules: an item equal to an existing one reinforces it (`confidence >= 0.85`; also in the
+  near-duplicate merge when the two extractors differ); a same-slot contradiction of an item **extracted from the same
+  slice by another observer model** marks the old one `disputed` (plus a `conflict` review item) and adds the new one;
+  new items are added normally. Cost if wrong: a Gear-1 item that was right and the Gear-2 item wrong ends up disputed
+  until the fidelity job (Phase 4) adjudicates.
+* **`apply` refuses a job that is no longer `leased`** (pre-empted or expired while the model was still answering), so a
+  late result can never be applied twice.
+* **The Windows idle probe returns `None` off Windows**; unknown user activity counts as "not idle" unless the night
+  window is open. Standalone mode (no Core) never opens Gear 2 unless `core.standalone_gpu = true`.
+* **cpu-slot lease** (3.6): written up in `CORE_CONTRACT.md`; nothing calls it.
+
+## Deferred / not done (Phase 3)
+* **No real GPU, Core, Ollama or cloud-router run.** Everything was exercised against real-socket fakes of those four
+  services. In particular unmeasured: the real audio-engine live-voice session (latency regression < 5 %), the 100 %-GPU
+  residency check against a real Ollama `/api/ps`, the real cloud-router's `/route/memory_extract` slug (it is not in
+  `cloud_tiers.json`; the client falls back to `chat` on 404) and the real router logs for the PRIV gate.
+* **EXT after the upgrade pass is measured with scripted models** (a weak one that finds ~65 % and a strong one that finds
+  everything), which proves the pipeline mechanics, not model quality.
+* **The 48 h Gear-2 audit is a log audit over a simulated day** (600 random ticks); the real log starts accumulating when
+  the owner runs the module (`memfab audit gear2 --hours 48`).
+* Sleep consolidation jobs, `summary_session`, `eval_probe`, `embed_backfill` job kinds: Phase 4. `prepare` still only
+  handles `observe` and `upgrade`.

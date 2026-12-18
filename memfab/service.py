@@ -57,6 +57,8 @@ class MemoryService:
         self.runtime = (CoreClient(cfg.core.url) if (cfg.core.enabled and not cfg.core.ollama_url)
                         else LocalRuntime(cfg.core.ollama_url))
         self.observer = ObserverService(self)
+        from memfab.sched.egress import EgressGuard
+        self.egress = EgressGuard(self.db, paths.logs_dir / "egress.log")
         self.retriever = Retriever(self)
         self.memops = MemOps(self)
         self.scheduler = Scheduler(self)
@@ -107,12 +109,22 @@ class MemoryService:
         if st["pause"]:
             return {"job": None, "pause": True, "gears": []}
         usable = [g for g in gears if g in st["gears"]]
-        job = self.db.write(lambda c: jobstore.lease_next(c, usable, "worker")) if usable else None
+        if 2 in usable and not self.scheduler.gear2_recheck():
+            usable.remove(2)
+        cloud_kinds = list(self.cfg.cloud.allowed_job_kinds) + (["upgrade"] if self.cfg.cloud.upgrade_on_cloud else [])
+        job = self.db.write(lambda c: jobstore.lease_next(c, usable, "worker", cloud_kinds=cloud_kinds)) if usable else None
         if job is None:
             return {"job": None, "pause": False, "gears": st["gears"]}
-        ok = [g for g in usable if job["min_gear"] <= g <= job["max_gear"]]
-        gear = min(ok) if job["kind"] == "observe" else max(ok)
+        ok = [g for g in usable if job["min_gear"] <= g <= job["max_gear"]
+              and (g != 3 or jobstore.gear3_eligible(job, cloud_kinds))]
+        if job["kind"] == "observe":
+            backlog = self.db.query_one("SELECT COALESCE(SUM(unobserved_tokens),0) t FROM stream WHERE status='open'")["t"]
+            big = backlog > self.cfg.gear2.backlog_tokens_for_observe
+            gear = 2 if (2 in ok and big and job["min_gear"] <= 2) else min(ok)
+        else:
+            gear = max(ok)
         work = self.observer.prepare(job, gear)
+        self.scheduler.note_job_gear(job["job_id"], job["kind"], gear)
         return {"job": {"job_id": job["job_id"], "kind": job["kind"], "priority": job["priority"]}, "work": work,
                 "pause": False}
 
@@ -128,6 +140,27 @@ class MemoryService:
     def job_fail(self, job_id: str, body: dict) -> dict:
         return self.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
                                   kind=body.get("kind") or "error")
+
+    def egress_check(self, body: dict) -> dict:
+        """Worker -> API: approve (or deny) a Gear-3 payload. Denials are logged and returned, never raised."""
+        from memfab.sched.egress import EgressDenied
+
+        try:
+            res = self.egress.check(job_id=body.get("job_id") or "", kind=body.get("kind") or "?",
+                                    messages=body.get("messages") or [])
+            return {"ok": True, **res}
+        except EgressDenied as e:
+            self.metrics.incr("egress_denied")
+            return {"ok": False, "reason": e.reason}
+
+    def gear2_unavailable(self, body: dict) -> dict:
+        self.scheduler.block_gear2(float(body.get("seconds") or 1800), body.get("reason") or "")
+        return {"ok": True}
+
+    def stop_signal(self, gear: int) -> dict:
+        st = self.scheduler.state
+        stop = bool(st["pause"]) or (gear == 2 and 2 not in st["gears"])
+        return {"stop": stop}
 
     def job_heartbeat(self, job_id: str) -> dict:
         return {"ok": self.db.write(lambda c: jobstore.heartbeat(c, job_id, "worker"))}
@@ -498,7 +531,7 @@ class MemoryService:
         return {"ok": True, "version": __version__, "vault": "not_initialised", "worker": st["worker"],
                 "backlog_tokens": backlog, "gear_available": [0] + st["gears"], "mode": self.paths.mode,
                 "embedder": self.embedder.model_id, "embed_pending": self.embed.pending_count(),
-                "jobs": jobstore.counts(self.db.read()), "core": st["core"]}
+                "jobs": jobstore.counts(self.db.read()), "core": st["core"], "gear2": st["gear2"]}
 
     def stats(self) -> dict:
         q = self.db.query_one

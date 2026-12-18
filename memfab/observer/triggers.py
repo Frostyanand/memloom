@@ -82,3 +82,47 @@ def next_slice_if_needed(conn: sqlite3.Connection, cfg, stream_id: str) -> str |
     if st["unobserved_tokens"] >= cfg.observer.trigger_tokens:
         return ensure_observe_job(conn, st, PRIORITY["threshold"], "threshold")
     return None
+
+
+# ---------------------------------------------------------------------------------------------- upgrade pass (12.7)
+UPGRADE_PRIORITY = 30
+
+
+def enqueue_upgrade(conn: sqlite3.Connection, cfg, st) -> str | None:
+    """One `upgrade:<stream>:<from>-<to>` job for the range upgraded_seq < seq <= observed_seq (Gear 2; Gear 3 only
+    for normal-privacy streams when the owner opted in)."""
+    frm, to = st["upgraded_seq"] + 1, st["observed_seq"]
+    if frm > to or st["privacy"] == "private" or st["incognito"]:
+        return None
+    live = conn.execute("SELECT 1 FROM job WHERE kind='upgrade' AND status IN ('queued','leased') AND "
+                        "json_extract(payload_json,'$.stream_id')=?", (st["stream_id"],)).fetchone()
+    if live:
+        return None
+    cloud_ok = st["privacy"] == "normal" and cfg.cloud.enabled and cfg.cloud.upgrade_on_cloud
+    return jobs.enqueue(conn, "upgrade", f"upgrade:{st['stream_id']}:{frm}-{to}",
+                        {"stream_id": st["stream_id"], "from_seq": frm, "to_seq": to}, privacy=st["privacy"],
+                        priority=UPGRADE_PRIORITY, min_gear=2, max_gear=3 if cloud_ok else 2)
+
+
+def nightly_upgrades(conn: sqlite3.Connection, cfg) -> int:
+    """Enqueue upgrade jobs for streams with un-upgraded ranges, most recent first, capped per night."""
+    day = timeutil.now_iso()[:10]
+    done = int((conn.execute("SELECT v FROM kv WHERE k=?", (f"upgrade_count:{day}",)).fetchone() or {"v": 0})["v"])
+    room = cfg.upgrade.max_per_night - done
+    if room <= 0:
+        return 0
+    n = 0
+    for st in conn.execute("SELECT * FROM stream WHERE upgraded_seq < observed_seq AND privacy<>'private' AND incognito=0 "
+                           "ORDER BY COALESCE(closed_at, opened_at) DESC, last_seq DESC").fetchall():
+        if n >= room:
+            break
+        if enqueue_upgrade(conn, cfg, st):
+            n += 1
+    if n:
+        conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?,?)", (f"upgrade_count:{day}", str(done + n)))
+    return n
+
+
+def next_upgrade_slice(conn: sqlite3.Connection, cfg, stream_id: str) -> str | None:
+    st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (stream_id,)).fetchone()
+    return enqueue_upgrade(conn, cfg, st) if st else None

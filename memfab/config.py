@@ -49,8 +49,27 @@ class Core(_S):
 class Cloud(_S):
     router_url: str = "http://127.0.0.1:11437"
     slug: str = "memory_extract"
+    fallback_slug: str = "chat"
     enabled: bool = True
     allowed_job_kinds: list[str] = []
+    upgrade_on_cloud: bool = False        # normal-privacy upgrade jobs may run at Gear 3 only when the owner opts in
+    timeout_sec: int = 120
+
+
+class Gear2(_S):
+    idle_hold_sec: int = 120              # the idle predicate must hold this long before a Gear-2 job starts
+    vram_margin_mb: int = 500
+    model_vram_mb: int = 5000             # estimate for observer_gear2 (4B q4 + 16K ctx); Core re-checks on acquire
+    require_full_gpu: bool = True         # DeltaNet models degrade badly when split between GPU and CPU
+    stop_poll_sec: float = 0.5
+    release_deadline_sec: float = 2.0
+    gpu_idle_release_sec: int = 30        # the GPU lease is handed back this long after the last Gear-2 job
+    backlog_tokens_for_observe: int = 20000   # observe jobs use Gear 2 (when available) only above this backlog
+
+
+class Upgrade(_S):
+    max_per_night: int = 20
+    min_gap_sec: int = 0
 
 
 class Models(_S):
@@ -151,6 +170,8 @@ class Config(_S):
     paths: PathsCfg = PathsCfg()
     core: Core = Core()
     cloud: Cloud = Cloud()
+    gear2: Gear2 = Gear2()
+    upgrade: Upgrade = Upgrade()
     models: Models = Models()
     observer: Observer = Observer()
     worker: Worker = Worker()

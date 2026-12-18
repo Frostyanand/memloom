@@ -43,3 +43,22 @@ no module with `active_requests > 0` (`/v1/services`), enough free VRAM (`/v1/sy
 * Real lease acquire + Qwen3.5-2B run with JSON-schema `format` (needs Core running and the model in Core's index).
 * Reverse-proxy header pass-through.
 * Optional enhancement: propose a `cpu-slot` lease type to Core.
+
+## Proposal (task 3.6, not required, nothing depends on it): `cpu-slot` lease
+Gear 1 is CPU-bound and today Core only accounts RAM for it (`cpu_ram` lease). Several CPU-heavy modules running at the
+same time (memory observer, cli-bridge workers, image-gen CPU fallback) cannot see each other. Proposal for Core:
+`POST /v1/runtime/acquire {"engine": "cpu-slot", "module": "...", "threads": N, "priority": P, "ttl_sec": T}` that
+consumes N of `physical_cores - 2` "slots" and returns 409 `busy_cpu` when none are free; a module would then size
+`num_thread` from the lease. Until Core offers it, memory-fabric self-limits (`num_thread = max(2, physical - 2)`,
+`BELOW_NORMAL` priority, and the owner-activity back-off with hysteresis). No code in this module calls the proposed
+endpoint.
+
+## Phase 3 additions used by memory-fabric
+* Gear 2 acquires `runtime_preference: "gpu"`, `require_gpu: true`, `priority: 20`, `vram_est_mb` (config
+  `gear2.model_vram_mb`). If the response carries `gpu_pct` it is trusted; otherwise the worker loads the model
+  (`/api/generate` with `keep_alive`) and requires `/api/ps` `size_vram == size`.
+* While a Gear-2 job runs the worker polls `GET /v1/leases` every `gear2.stop_poll_sec` (0.5 s): any `protected_p0`
+  lease, or any lease of another module, aborts the call and releases ours (measured <= 2 s, see VERIFICATION_LOG).
+* Gear 3 never touches Core: it goes to the cloud-router `POST {router_url}/route/<slug>` (OpenAI chat body,
+  `choices[0].message.content`), first `cloud.slug` (`memory_extract`), then `cloud.fallback_slug` (`chat`) when the router
+  answers 404 for the first.

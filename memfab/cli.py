@@ -221,6 +221,34 @@ def cmd_bakeoff(args) -> int:
     return 0
 
 
+def cmd_audit(args) -> int:
+    """`memfab audit gear2 --hours 48` (exit gate 3: Gear 2 never starts beside another module's lease) and
+    `memfab audit egress` (every Gear-3 decision: counts only, never content)."""
+    p, _cfg = _paths_cfg(args)
+    if args.what == "gear2":
+        from memfab.sched.scheduler import audit_gear2
+
+        rep = audit_gear2(p.logs_dir / "gear.log", hours=args.hours)
+        print(json.dumps(rep, indent=2))
+        return 1 if rep["violations"] else 0
+    path = p.logs_dir / "egress.log"
+    allow = deny = 0
+    reasons: dict[str, int] = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("decision") == "allow":
+                allow += 1
+            else:
+                deny += 1
+                reasons[r.get("reason", "?")] = reasons.get(r.get("reason", "?"), 0) + 1
+    print(json.dumps({"allowed": allow, "denied": deny, "deny_reasons": reasons}, indent=2))
+    return 0
+
+
 def cmd_tap(args) -> int:
     from memfab.taps.cli_bridge import tap_main
 
@@ -258,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     uc.add_argument("--open", action="store_true", help="open the login URL in the default browser")
     uc.add_argument("--port", type=int)
     uc.set_defaults(fn=cmd_ui_code)
+    au = sub.add_parser("audit"); au.add_argument("what", choices=["gear2", "egress"])
+    au.add_argument("--hours", type=float, default=48.0); au.set_defaults(fn=cmd_audit)
     t = sub.add_parser("tap"); t.add_argument("action", choices=["status", "once"]); t.set_defaults(fn=cmd_tap)
     args = ap.parse_args(argv)
     return args.fn(args)

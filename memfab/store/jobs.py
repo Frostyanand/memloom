@@ -33,8 +33,13 @@ def set_payload(conn, job_id: str, p: dict) -> None:
     conn.execute("UPDATE job SET payload_json=? WHERE job_id=?", (json.dumps(p), job_id))
 
 
+def gear3_eligible(row, cloud_kinds: list[str]) -> bool:
+    """Plan 15.5: normal privacy AND (a kind allowed on the cloud OR already failed locally and escalated to Gear 3)."""
+    return row["privacy"] == "normal" and (row["kind"] in cloud_kinds or row["min_gear"] >= 3)
+
+
 def lease_next(conn: sqlite3.Connection, gears: list[int], owner: str, *, kinds: list[str] | None = None,
-               lease_sec: int = LEASE_SEC):
+               lease_sec: int = LEASE_SEC, cloud_kinds: list[str] | None = None):
     """Lease the best queued job runnable at one of `gears` (min_gear <= g <= max_gear)."""
     if not gears:
         return None
@@ -47,7 +52,8 @@ def lease_next(conn: sqlite3.Connection, gears: list[int], owner: str, *, kinds:
     sql += " ORDER BY priority DESC, created_at LIMIT 20"
     now = timeutil.now()
     for row in conn.execute(sql, params).fetchall():
-        usable = [g for g in gears if row["min_gear"] <= g <= row["max_gear"]]
+        usable = [g for g in gears if row["min_gear"] <= g <= row["max_gear"]
+                  and (g != 3 or gear3_eligible(row, cloud_kinds or []))]
         if not usable:
             continue
         conn.execute("UPDATE job SET status='leased', lease_owner=?, lease_expires_at=?, started_at=? WHERE job_id=? "
@@ -115,6 +121,25 @@ def fail(conn: sqlite3.Connection, job_id: str, error: str, *, gear: int, cfg, t
 
         M.add_review(conn, "dead_letter", [job_id], f"{row['kind']} job failed permanently: {error[:200]}")
     return status
+
+
+def egress_denied(conn: sqlite3.Connection, job_id: str, reason: str) -> str:
+    """The guard refused the cloud: this job may never use Gear 3. Runs locally, or is dead-lettered."""
+    row = get(conn, job_id)
+    if row is None:
+        return "gone"
+    p = payload(row)
+    p["_egress_denied"] = reason
+    if row["min_gear"] >= 3:
+        conn.execute("UPDATE job SET status='dead', payload_json=?, last_error=?, lease_owner=NULL, lease_expires_at=NULL, "
+                     "finished_at=? WHERE job_id=?", (json.dumps(p), f"egress denied: {reason}", timeutil.now_iso(), job_id))
+        from memfab.store import memory as M
+
+        M.add_review(conn, "dead_letter", [job_id], f"{row['kind']} job cannot run locally and the cloud refused it: {reason}")
+        return "dead"
+    conn.execute("UPDATE job SET status='queued', max_gear=MIN(max_gear, 2), payload_json=?, last_error=?, "
+                 "lease_owner=NULL, lease_expires_at=NULL WHERE job_id=?", (json.dumps(p), f"egress denied: {reason}", job_id))
+    return "queued"
 
 
 def counts(conn: sqlite3.Connection) -> dict:
