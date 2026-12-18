@@ -56,7 +56,8 @@ def recent_events(conn: sqlite3.Connection, stream_ids: list[str], n: int = 10) 
     return out
 
 
-def resume_task(conn: sqlite3.Connection, task_id: str, *, stream_id: str | None, budget: int, margin: float) -> dict:
+def resume_task(conn: sqlite3.Connection, task_id: str, *, stream_id: str | None, budget: int, margin: float,
+                extra: dict | None = None) -> dict:
     t = taskled.get_task(conn, task_id)
     if t is None:
         raise not_found("task", task_id=task_id)
@@ -83,14 +84,17 @@ def resume_task(conn: sqlite3.Connection, task_id: str, *, stream_id: str | None
     files = [f"- {f['path']} ({f['action']}" + (f"{' → ' + f['rename_to'] if f.get('rename_to') else ''}" if f['action'] == 'renamed' else "")
              + (f" @{f['git_head']}" if f.get("git_head") else "") + ")" for f in t["files"]]
     secs.append(Section("files", files, priority=3, header="[FILES TOUCHED]"))
+    extra = extra or {}
+    secs.append(Section("decisions", extra.get("decisions", []), priority=2, header="[DECISIONS]"))
+    secs.append(Section("failures", extra.get("failures", []), priority=3, header="[FAILURES & LESSONS]"))
     secs.append(Section("recent", ["- " + x for x in recent_events(conn, streams[-3:], 10)], priority=4,
                         header="[RECENT]"))
     text, info = assemble(secs, budget, margin)
     return {"packet_text": text, "sections": {s.name: s.lines for s in secs if s.lines}, "info": info,
-            "task": t}
+            "task": t, "items": extra.get("items", [])}
 
 
-def routine_start(conn: sqlite3.Connection, routine_id: str, *, budget: int, margin: float) -> dict:
+def routine_start(conn: sqlite3.Connection, routine_id: str, *, budget: int, margin: float, extra: dict | None = None) -> dict:
     r = routled.get_routine(conn, routine_id)
     if r is None:
         raise not_found("routine", routine_id=routine_id)
@@ -109,15 +113,17 @@ def routine_start(conn: sqlite3.Connection, routine_id: str, *, budget: int, mar
                         inline=True, droppable=False))
     carry = [f"- {c['text']} (since {c['since']})" for c in r["carry_over"]]
     secs.append(Section("carry_over", carry, priority=1, header="[CARRY OVER]"))
+    extra = extra or {}
+    secs.append(Section("lessons", extra.get("lessons", []), priority=2, header="[ROUTINE LESSONS & PROCEDURES]"))
     rules = conn.execute("SELECT text FROM block WHERE scope='global' AND label='user_rules'").fetchone()
-    if rules and rules["text"].strip():
-        secs.append(Section("prefs", [rules["text"].strip()], priority=3, header="[RELEVANT PREFS]", inline=True))
+    prefs = ([rules["text"].strip()] if rules and rules["text"].strip() else []) + extra.get("prefs", [])
+    secs.append(Section("prefs", prefs, priority=3, header="[RELEVANT PREFS]"))
     text, info = assemble(secs, budget, margin)
     return {"packet_text": text, "sections": {s.name: s.lines for s in secs if s.lines}, "info": info,
-            "routine": r}
+            "routine": r, "items": extra.get("items", [])}
 
 
-def master_brief(conn: sqlite3.Connection, readable: callable, *, budget: int, margin: float) -> dict:
+def master_brief(conn: sqlite3.Connection, readable: callable, *, budget: int, margin: float, extra: dict | None = None) -> dict:
     """Open/blocked tasks, routine status, open review items (plan 14.6). `readable(ns)->bool` filters scope."""
     secs: list[Section] = []
     tasks = [t for t in conn.execute(
@@ -139,8 +145,12 @@ def master_brief(conn: sqlite3.Connection, readable: callable, *, budget: int, m
             rl.append(f"- {r['title']} ({r['routine_id']}): last {r['last_status'] or 'never run'}"
                       + (f" at {r['last_run_at'][:16].replace('T', ' ')}" if r["last_run_at"] else ""))
     secs.append(Section("routines", rl, priority=2, header="[ROUTINES]"))
+    extra = extra or {}
+    secs.append(Section("commitments", extra.get("commitments", []), priority=2, header="[COMMITMENTS]"))
+    secs.append(Section("life", extra.get("life", []), priority=3, header="[LIFE, LAST 7 DAYS]"))
     n_rev = conn.execute("SELECT COUNT(*) c FROM review_item WHERE status='open'").fetchone()["c"]
     if n_rev:
         secs.append(Section("review", [f"{n_rev} item(s) need your review"], priority=3, header="[REVIEW]", inline=True))
     text, info = assemble(secs, budget, margin)
-    return {"packet_text": text, "sections": {s.name: s.lines for s in secs if s.lines}, "info": info}
+    return {"packet_text": text, "sections": {s.name: s.lines for s in secs if s.lines}, "info": info,
+            "items": extra.get("items", [])}

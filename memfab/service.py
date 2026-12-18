@@ -17,7 +17,9 @@ from memfab.ledgers import routines as routled
 from memfab.ledgers import tasks as taskled
 from memfab.embed.base import load_embedder
 from memfab.embed.pipeline import EmbedPipeline
+from memfab.memops import MemOps
 from memfab.metrics import Metrics
+from memfab.retrieval.search import Retriever
 from memfab.observer import gate as _gate, schema as obs_schema, triggers as obs_triggers
 from memfab.observer.service import ObserverService
 from memfab.sched.core_client import CoreClient, LocalRuntime
@@ -26,6 +28,7 @@ from memfab.store import jobs as jobstore, tags as tagstore
 from memfab.retrieval import context as ctx
 from memfab.retrieval import recall as rc
 from memfab.store import blocks as blockstore
+from memfab.store import memory as M
 from memfab.store import db as dbm
 from memfab.store.raw import RawStore
 from memfab.views import render
@@ -54,6 +57,8 @@ class MemoryService:
         self.runtime = (CoreClient(cfg.core.url) if (cfg.core.enabled and not cfg.core.ollama_url)
                         else LocalRuntime(cfg.core.ollama_url))
         self.observer = ObserverService(self)
+        self.retriever = Retriever(self)
+        self.memops = MemOps(self)
         self.scheduler = Scheduler(self)
         self.ingest.on_observer_check = lambda conn, info: obs_triggers.check(conn, self.cfg, info["stream_id"],
                                                                               info["trigger"])
@@ -269,8 +274,9 @@ class MemoryService:
             self.db.write(lambda c: routled.create_routine(c, routine_id, routine_id, None, None))
         s = self.ingest.open_stream(client, {"namespace": ns, "kind": "routine_run", "routine_id": routine_id,
                                              "title": f"{routine_id} run"})
+        extra = self.retriever.routine_items(routine_id, client.narrow(None))
         pk = ctx.routine_start(self.db.read(), routine_id, budget=body.get("budget") or self.cfg.retrieval.budget_default,
-                               margin=self.cfg.retrieval.token_safety_margin)
+                               margin=self.cfg.retrieval.token_safety_margin, extra=extra)
         return {"stream_id": s["stream_id"], "packet": pk["packet_text"], "context": pk["packet_text"]}
 
     def finish_run(self, client: Client, routine_id: str, stream_id: str, body: dict) -> dict:
@@ -298,22 +304,26 @@ class MemoryService:
             if not tid:
                 raise invalid("task_id is required for resume_task")
             self._task_row(client, tid)
+            task = taskled.get_task(conn, tid)
+            extra = self.retriever.task_items(task, client.narrow(None), client_id=client.client_id)
             out = ctx.resume_task(conn, tid, stream_id=body.get("stream_id"),
-                                  budget=body.get("budget") or r.budget_local_agent, margin=margin)
+                                  budget=body.get("budget") or r.budget_local_agent, margin=margin, extra=extra)
         elif intent == "routine_start":
             rid = body.get("routine_id")
             if not rid:
                 raise invalid("routine_id is required for routine_start")
             self.get_routine(client, rid)
-            out = ctx.routine_start(conn, rid, budget=body.get("budget") or r.budget_default, margin=margin)
+            extra = self.retriever.routine_items(rid, client.narrow(None))
+            out = ctx.routine_start(conn, rid, budget=body.get("budget") or r.budget_default, margin=margin, extra=extra)
         elif intent == "master_brief":
+            extra = self.retriever.master_items(client.narrow(None))
             out = ctx.master_brief(conn, client.can_read, budget=body.get("budget") or r.budget_master_brief,
-                                   margin=margin)
+                                   margin=margin, extra=extra)
         else:
             raise invalid(f"unknown intent {intent!r}")
         ms = (timeutil.now() - t0).total_seconds() * 1000
         self.metrics.record("context", ms)
-        return {"packet_text": out["packet_text"], "sections": out["sections"], "items": [],
+        return {"packet_text": out["packet_text"], "sections": out["sections"], "items": out.get("items", []),
                 "timing_ms": {"total": round(ms, 1)}, "info": out["info"]}
 
     def recall(self, client: Client, body: dict) -> dict:
@@ -322,18 +332,66 @@ class MemoryService:
         if not q.strip():
             raise invalid("query is required")
         scopes = client.narrow(body.get("scopes"))
-        out = rc.recall_v0(self.db.read(), q, scopes, body.get("budget") or self.cfg.retrieval.budget_default,
-                           self.cfg.retrieval.token_safety_margin)
+        out = self.retriever.search(query=q, scopes=scopes, intent="recall", budget=body.get("budget"),
+                                    types=body.get("types"), subtypes=body.get("subtypes"),
+                                    time_range=body.get("time_range"), include_cold=bool(body.get("include_cold")),
+                                    historical=body.get("historical"), client_id=client.client_id)
         out["items"] = [i for i in out["items"] if client.can_read(i["namespace"])]  # defence in depth
         ms = (timeutil.now() - t0).total_seconds() * 1000
         self.metrics.record("recall", ms)
-        out["timing_ms"] = {"total": round(ms, 1)}
+        out["timing_ms"]["total"] = round(ms, 1)
         return out
 
+    def raw_recall(self, client: Client, body: dict) -> dict:
+        """Phase 1 behaviour (events only), kept for diagnostics and as a fallback."""
+        scopes = client.narrow(body.get("scopes"))
+        return rc.recall_v0(self.db.read(), body.get("query") or "", scopes, body.get("budget") or self.cfg.retrieval.budget_default,
+                            self.cfg.retrieval.token_safety_margin)
+
     def expand(self, client: Client, ident: str, depth: str = "item") -> dict:
-        if ident.startswith(("mem_", "m:")):
-            raise not_found("memory item", id=ident)  # memory items arrive in Phase 2
-        row = rc.resolve_event(self.db.read(), ident, client.can_read)
+        if depth not in ("item", "versions", "raw"):
+            raise invalid("depth must be item|versions|raw")
+        if not ident.startswith(("ev:", "ev_")):
+            mems = [r for r in M.resolve_id(self.db.read(), ident) if client.can_read(r["namespace"])]
+            evs = []
+            if not ident.startswith(("mem_", "m:")):
+                try:
+                    evs = [rc.resolve_event(self.db.read(), ident, client.can_read)]
+                except ApiError:
+                    evs = []
+            if mems and evs:
+                raise ApiError("ambiguous_id", "short id matches a memory item and an event", 409,
+                               {"candidates": [mems[0]["mem_id"], evs[0]["event_id"]]})
+            if mems:
+                return self._expand_memory(client, ident, mems, depth)
+            if ident.startswith(("mem_", "m:")):
+                raise not_found("memory item", id=ident)
+            if evs:
+                return self._expand_event(evs[0], depth)
+            raise not_found("memory item or event", id=ident)
+        return self._expand_event(rc.resolve_event(self.db.read(), ident, client.can_read), depth)
+
+    def _expand_memory(self, client, ident, rows, depth) -> dict:
+        if len(rows) > 1:
+            raise ApiError("ambiguous_id", "short id matches several items", 409,
+                           {"candidates": [r["mem_id"] for r in rows[:5]]})
+        row = rows[0]
+        out = self.memops.get(client, row["mem_id"])
+        if depth == "versions":
+            out["versions"] = [{"mem_id": r["mem_id"], "text": r["text"], "status": r["status"], "trust": r["trust"],
+                                "recorded_at": r["recorded_at"], "valid_from": r["valid_from"], "valid_to": r["valid_to"],
+                                "superseded_by": r["superseded_by"]} for r in M.chain(self.db.read(), row["mem_id"])
+                               if client.can_read(r["namespace"])]
+        elif depth == "raw":
+            ev = self.db.query("SELECT e.event_id, e.seq, e.ts, e.role, e.trust, e.filtered_text, s.namespace FROM provenance p "
+                               "JOIN event_index e ON e.event_id=p.event_id JOIN stream s USING(stream_id) WHERE p.mem_id=? "
+                               "ORDER BY e.ts", (row["mem_id"],))
+            out["evidence"] = [{"event_id": e["event_id"], "ts": e["ts"], "role": e["role"], "trust": e["trust"],
+                                "text": self.raw_text(e["event_id"]) or e["filtered_text"]}
+                               for e in ev if client.can_read(e["namespace"])]
+        return out
+
+    def _expand_event(self, row, depth) -> dict:
         out = {"event_id": row["event_id"], "stream_id": row["stream_id"], "namespace": row["namespace"],
                "seq": row["seq"], "ts": row["ts"], "role": row["role"], "kind": row["kind"], "trust": row["trust"],
                "text": row["filtered_text"]}
@@ -344,6 +402,16 @@ class MemoryService:
                 content = self.raw.get_blob(row["blob_ref"]) or content
             out["raw"] = {"content": content, "meta": (rec or {}).get("meta")}
         return out
+
+    # ------------------------------------------------------------------ explicit memory operations
+    def remember(self, client: Client, body: dict) -> dict:
+        return self.memops.remember(client, body)
+
+    def correct(self, client: Client, ident: str, body: dict) -> dict:
+        return self.memops.correct(client, ident, body)
+
+    def feedback(self, client: Client, body: dict) -> dict:
+        return self.memops.feedback(client, body)
 
     # ------------------------------------------------------------------ blocks
     def get_blocks(self, client: Client, scope: str | None = None) -> list[dict]:

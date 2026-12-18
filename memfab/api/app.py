@@ -200,6 +200,38 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
     def expand(ident: str, request: Request, depth: str = "item", c: Client = Depends(current)):
         return svc_of(request).expand(c, ident, depth)
 
+    @app.post("/v1/memories")
+    def remember(body: S.MemoryIn, request: Request, c: Client = Depends(current)):
+        return svc_of(request).remember(c, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/memories/{ident}/correct")
+    def correct(ident: str, body: S.MemoryCorrect, request: Request, c: Client = Depends(current)):
+        return svc_of(request).correct(c, ident, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/memories/{ident}/pin")
+    def pin(ident: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).memops.pin(c, ident, True)
+
+    @app.post("/v1/memories/{ident}/unpin")
+    def unpin(ident: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).memops.pin(c, ident, False)
+
+    @app.post("/v1/memories/{ident}/suppress")
+    def suppress(ident: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).memops.suppress(c, ident, True)
+
+    @app.post("/v1/memories/{ident}/unsuppress")
+    def unsuppress(ident: str, request: Request, c: Client = Depends(current)):
+        return svc_of(request).memops.suppress(c, ident, False)
+
+    @app.post("/v1/memories/{ident}/closure")
+    def closure(ident: str, body: S.Closure, request: Request, c: Client = Depends(current)):
+        return svc_of(request).memops.closure(c, ident, body.closure_status)
+
+    @app.post("/v1/feedback")
+    def feedback(body: S.Feedback, request: Request, c: Client = Depends(current)):
+        return svc_of(request).feedback(c, body.model_dump())
+
     @app.get("/v1/blocks")
     def blocks(request: Request, scope: str | None = None, c: Client = Depends(current)):
         return {"blocks": svc_of(request).get_blocks(c, scope)}

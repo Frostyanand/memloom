@@ -1,9 +1,13 @@
 """Token-budgeted packet assembly (plan 14.5). The budget is a hard ceiling."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from memfab import tokens
+
+
+_REF = re.compile(r"\((?:m|ev):[0-9A-Za-z]{4,12}\)\s*$")
 
 
 @dataclass
@@ -74,7 +78,9 @@ def assemble(sections: list[Section], budget: int, margin: float = 0.10) -> tupl
     pointers = []
     for i in kept:
         for ln in dropped[i][:8 - len(pointers)] if len(pointers) < 8 else []:
-            pointers.append("- more: " + ln.replace("\n", " ")[:60] + "…")
+            flat = ln.replace("\n", " ")
+            ref = _REF.search(flat)
+            pointers.append("- more: " + flat[:60].rstrip() + "…" + (f" {ref.group(0)}" if ref and ref.start() > 60 else ""))
     if pointers and total() + sum(tokens.count(p) for p in pointers) + 4 <= limit:
         parts.append("[MORE]\n" + "\n".join(pointers))
     text = "\n".join(parts)

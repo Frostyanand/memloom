@@ -114,7 +114,7 @@ class RecallReq(_M):
     subtypes: list[str] | None = None
     time_range: dict | None = None
     include_cold: bool = False
-    historical: bool = False
+    historical: bool | None = None
 
 
 class BlockPut(_M):
@@ -127,3 +127,36 @@ class ClientIssue(_M):
     write: list[str] = []
     user_facing: bool = False
     can_admin: bool = False
+
+
+class MemoryIn(_M):
+    namespace: str
+    subtype: str
+    text: str
+    type: str | None = None
+    verbatim: str | None = None
+    entities: list[dict] | None = None
+    tags: list[str] | None = None
+    importance: float = 0.8
+    origin: str | None = None
+    share_to_life: bool = False
+    task_id: str | None = None
+    project_id: str | None = None
+    cues: list[str] | None = None
+    sensitivity: str = "normal"
+    closure_status: str | None = None
+
+
+class MemoryCorrect(_M):
+    new_text: str
+    reason: str | None = None
+
+
+class Closure(_M):
+    closure_status: str
+
+
+class Feedback(_M):
+    intent: str = "recall"
+    used: list[str] = []
+    mentioned: list[str] = []

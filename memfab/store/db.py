@@ -107,6 +107,18 @@ class Database:
             raise box[1]
         return box[0]
 
+    def fire(self, fn: Callable[[sqlite3.Connection], Any]) -> None:
+        """Queue a write without waiting (access logs, usage counters). Failures are logged, never raised."""
+        if self._closed:
+            return
+
+        def done(res, err):
+            if err is not None:
+                import logging
+                logging.getLogger("memfab.db").warning("fire-and-forget write failed: %s", err)
+
+        self._q.put((fn, done))
+
     async def awrite(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._closed:
             raise WriterClosed(str(self.path))
