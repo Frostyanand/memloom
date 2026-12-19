@@ -92,7 +92,7 @@ Run on the owner's machine: RTX 4050 6 GB, i7-13700HX, 16 GB RAM (free RAM 1.1-3
 | Real P0 (gpu-slot priority 95) pre-empting a running Gear-2 job | <= 2 s | **not measured**: the GPU never stayed free long enough to start a job (the app holds it) |
 | Real observer job on the GPU, extraction quality (EXT) with a real model | key-item recall >= 0.85 / halluc <= 0.03 | **not measured** - see below |
 | Real dev-kit OpenCode sessions replayed (3 tasks, 5 sessions, 44 events) | every `task_report.json` changed file in the file ledger | pass (3/3) |
-| Forced-kill durability, 1,000 trials (real subprocess, `kill`) | 0 acked events lost, 0 duplicates | see `docs/DURABILITY_RESULT.md` once the run completes |
+| Forced-kill durability, 1,000 trials (real subprocess, `kill`) | 0 acked events lost, 0 duplicates | **1,000 / 1,000 trials: 0 lost, 0 duplicates** (about 114k acked events in one stream, 46 min, real fsync, TerminateProcess). An earlier attempt had 264 clean trials and then a server start timed out under CPU load from my other runs; the harness now keeps the server stderr and reports why a start fails. Boot of a 20k-event workspace measured 1.7 s, so it is not data growth |
 | TMP (temporal questions), 3 seeds x 60 questions x 2 phrasings | >= 0.85 (tracked) | 1.00 / 1.00 / 1.00; gold returned for the wrong day 0 / 0 / 0.017 |
 | TypeScript client against a live server | roundtrip, idempotency, spool | pass |
 | `START.bat` under Core | returns promptly, healthy | 12.3 s via `/v1/services/memory-fabric/ensure` (was 36.7 s); scheduler sees Core (`core: up`, gears `[0,1,3]`) |
@@ -126,7 +126,7 @@ measure the pipeline's guarantees, not model quality. A real-model run is `memfa
 | REB: memory-item overlap (>= 0.9 token match) | >= 0.90 | 1.00 on every seed (84 items) |
 | REB: recall@10 difference | <= 2 pts | 0.0 on every seed |
 | `tests/sleep` (includes the eval gates as tests) | green | 29 passed |
-| Full non-live suite (excl. the 1,000-trial kill test) | green | 462 passed |
+| Full non-live suite (excl. the kill test) | green | 463 passed (7 m 37 s); ING latency gate separately: p50 1.8 / p95 3.3 / p99 5.5 ms |
 
 Caveats: REB uses the scripted oracle Observer, so it measures the rebuild plumbing (raw -> L1 -> ledgers -> items ->
 embeddings), not run-to-run stability of a real model. TIER's retrievability check uses the hash embedder.
