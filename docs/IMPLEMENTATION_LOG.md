@@ -203,3 +203,57 @@ regression test (the fakes now mimic the real shapes).
   box can only run a 9B on the CPU, which Core refuses (`insufficient_ram`, 1.1-3.4 GB free).
 * Real cli-bridge job recording (spends the owner's CLI quota), dev-kit proxy patch (another repo), real audio-engine
   voice-latency regression (needs a GPU session).
+
+
+# Phase 4 (sleep consolidation)
+
+Package `memfab/sleep/` (`guards`, `ops`, `units`, `engine`, `codejobs`, `sim`), `memfab/rebuild.py`, `evals/phase4.py`.
+Model-driven jobs become ordinary queue jobs `sleep_<job>` (one per work unit, prompt in the payload), so gears,
+pre-emption, the circuit breaker and the egress guard apply unchanged. Code jobs run inside the engine. State is in
+`kv['sleep_state']`; `run_inline(llm)` drives the same path without a worker (tests, evals, `memfab sim advance`).
+
+## Rulings
+* **Protected items are read-only to sleep** (`tier=pinned`, `trust=S0`, `retention_class=core`): an attempted change becomes
+  a `sleep_suggestion` review item. Sleep-created items are never S0.
+* **Every write goes through `RunCtx`**, which snapshots the whole row before and after in `change_log`; `revert()` replays
+  the log backwards and repairs FTS and vector placement. Checksums come back byte-identical.
+* **Abort rules** (`check_abort`): any deleted row; > 15 % of a namespace invalidated (denominator floored at 10 so a tiny
+  world cannot trip it; a merge group of n items counts n-1 because one survivor remains); a summary that drops > 25 % of
+  its previous children. Three jobs that trip the breaker abort the run. Nothing is half-applied: abort = revert.
+* **Grounding.** Merged text, summary text and entity descriptions must be grounded in the source text (token overlap
+  0.5-0.6). Two additions found by the DRIFT eval: a **merge must also cover every child's content** (`merge_loses_content`,
+  each child >= 0.8 covered by the merged text) and a **SUPERSEDE rewrite must be supported by the old item or its own
+  evidence** (`ungrounded_text`). Without them a bad night could silently drop a decision (key-fact retention 0.92 / 0.99).
+* **CONFIRM** needs evidence from >= `corroboration_sessions` (2) distinct streams; **PROMOTE** needs >= 2 supports;
+  SUPERSEDE needs equal-or-better trust and a newer item, otherwise it becomes a conflict review item.
+* **Egress for sleep units** (stream-less): every item and every evidence event must be normal privacy and the namespace
+  root `dev`. Gear 3 is possible only for `sleep_conflicts` / `sleep_reflect` on such units.
+* **Retention.** Project-active items never go cold (floor 0.2 x (0.5+importance) is above 0.05); closed-project items go
+  cold only when importance < 0.5 and enough time passed; operational / ephemeral items go cold; core never below warm;
+  pinned stays pinned. Cold moves vectors out of the index (`memory_vec_cold`) and back on promotion.
+* **Raw compression** (`RawStore.compress`): per-line zstd frames plus an offset index, verified before the plain file is
+  deleted; `read_at` / `iter_lines` keep working with the same offsets.
+* Summary `scope_id` for periods is `<ns>@YYYY-MM`. Tag proposals now count (`usage` starts at 1 and increments), so the
+  accept rule "used >= 3" can actually fire. Views auto-apply stays **off** by default (`sleep.views_auto_apply`).
+* **Precomputed packets are built (`precomputed_packet`, migration 0003) but nothing consumes them until Phase 5.**
+* Sleep job 9 (buddy) is Phase 5, job 15 (nightly probes) is Phase 7.
+* `memfab rebuild --from-raw --dest DIR` rebuilds every derived table from raw into a new workspace (source untouched); it
+  carries over clients, stream headers, owner blocks and tombstones, re-indexes L1 and the ledgers, then re-runs the Observer.
+
+## Bugs found by the Phase 4 evals and fixed
+* An abort rule that counted every merged item as invalidated tripped on a 5-item world (net counting + floor of 10).
+* `PRAGMA integrity_check` on a long-lived reader reports a false "malformed inverted index for FTS5" after writes by
+  another connection (stale FTS5 structure cache). The real file is fine (fresh connection: `ok`; FTS5 `integrity-check` ok).
+  The eval now checks on a fresh connection; the app does not use `integrity_check` on its pooled readers.
+* Sleep runs enqueued backlog/upgrade jobs that a scripted reflector answered with sleep-shaped output (dead-letters).
+  The scripted reflectors now answer observe/upgrade with a valid no-op.
+* The eval clock was restored to "real time" after a simulated advance; `sim.advance` now restores the previous clock.
+* Labs share one process clock; `Lab.activate()` re-points it before each suite.
+* `ids.new_id("edg")` was an invalid prefix (`ed`).
+* The scheduler's wall-clock night window enqueued an extra `upgrade` job during a test run at night (PRE fuzz 101 vs 100).
+  Live-fixture tests now set `NIGHT_WINDOW=none` and `AUTO_START=false`.
+
+## Not done (needs the owner or later phases)
+* Sleep with a **real** Gear-2 model (needs the 2B/4B model, see above): the SLEEP / DRIFT / TIER numbers use scripted
+  reflectors, so they prove the guards, revert and retention rules, not model quality.
+* The `memfab rebuild` CLI does not re-run the Observer (it needs a model); the REB eval does, with the scripted oracle.

@@ -2,7 +2,7 @@
 
 A standalone memory service. Any module or agent connects over local HTTP (`127.0.0.1:11442`) or MCP (stdio) to log events and get back task/file/command/error state and token-budgeted context packets. It runs with or without the Jarvis Core.
 
-Status: Phases 0-3 of `docs/IMPLEMENTATION_PLAN.md` (lossless capture, deterministic ledgers, Observer pipeline with a validation gate, memory items, hybrid recall, explicit memory operations, read-only UI, evaluation harness, GPU/cloud gears with pre-emption, egress guard and the nightly upgrade pass). Phases 4-7 are not built yet. Everything above was also run against the real Core, Ollama, GPU and cloud-router (`tests/live/`, opt-in with `MEMFAB_LIVE=1`); the real-model extraction numbers are still missing because the app holds the 6 GB GPU and no small observer model is installed. See `docs/IMPLEMENTATION_LOG.md` and `docs/VERIFICATION_LOG.md` (what was measured and what could not be).
+Status: Phases 0-4 of `docs/IMPLEMENTATION_PLAN.md` (lossless capture, deterministic ledgers, Observer pipeline with a validation gate, memory items, hybrid recall, explicit memory operations, read-only UI, evaluation harness, GPU/cloud gears with pre-emption, egress guard, the nightly upgrade pass, and sleep consolidation with guarded, revertible runs, tiering, raw compression, views, backups and rebuild-from-raw). Phases 5-7 are not built yet. Everything above was also run against the real Core, Ollama, GPU and cloud-router (`tests/live/`, opt-in with `MEMFAB_LIVE=1`); the real-model extraction numbers are still missing because the app holds the 6 GB GPU and no small observer model is installed. See `docs/IMPLEMENTATION_LOG.md` and `docs/VERIFICATION_LOG.md` (what was measured and what could not be).
 
 ## Run
 
@@ -40,6 +40,9 @@ Inside the Jarvis fabric (a `core/` folder two levels up) it uses `core/toolchai
 uv run memfab eval run            # all suites, report in <workspace>/eval/results/<stamp>/report.md
 uv run memfab eval run QA ABS     # selected suites; LAT takes --scale 100000 for the gate
 uv run memfab eval bakeoff hash <model-folder-name>   # embedder comparison
+uv run memfab sleep status|run|runs|revert <run_id>      # nightly consolidation (runs by itself in the night window)
+uv run memfab sim advance --days 30 --jobs tiers          # fast-forward the clock to test decay / tiering
+uv run memfab rebuild --from-raw --dest <new-workspace>   # rebuild every derived table from the raw JSONL
 ```
 
 The suites run the real write and read paths against generated gold. EXT (Observer quality) and the judged half of CR

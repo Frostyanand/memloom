@@ -42,6 +42,12 @@ GATES: dict[str, list[tuple[str, str, float]]] = {
     "LAT": [("recall_p95_ms", "<=", 150.0), ("context_p95_ms", "<=", 80.0)],
     "CRX": [("score_0_5", ">=", 4.0)],
     "EXT": [("key_item_recall", ">=", 0.85), ("hallucination_rate", "<=", 0.03)],
+    "SLEEP": [("integrity_errors", "<=", 0.0), ("provenance_completeness", ">=", 1.0), ("protected_writes", "<=", 0.0),
+              ("revert_identical", ">=", 1.0), ("fault_breaker_ok", ">=", 1.0), ("fault_abort_reverted_ok", ">=", 1.0)],
+    "DRIFT": [("pinned_verbatim_core_retention", ">=", 1.0), ("key_fact_retention", ">=", 0.95), ("integrity_errors", "<=", 0.0)],
+    "TIER": [("closed_attempts_in_top10_rate", "<=", 0.01), ("core_durable_unaffected", ">=", 1.0)],
+    "KUH": [("history_both_with_dates", ">=", 0.90)],
+    "REB": [("ledgers_identical", ">=", 1.0), ("memory_overlap", ">=", 0.90), ("recall_delta_pts", "<=", 2.0)],
 }
 _OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b}
 
@@ -77,22 +83,30 @@ class Lab:
     def at_day(self, day: float) -> None:
         self.now = timeutil.parse_iso(BASE_DAY) + timedelta(days=day)
 
+    def activate(self) -> "Lab":
+        """Make this lab's simulated clock the process clock again (several labs can exist in one run)."""
+        timeutil.set_clock(lambda: self.now)
+        return self
+
     def close(self) -> None:
         timeutil.set_clock(None)
         self.svc.close()
 
     # ---- write side
-    def load_gold(self, world: mg.World, *, drop: float = 0.0, seed: int = 0) -> dict:
+    def load_gold(self, world: mg.World, *, drop: float = 0.0, seed: int = 0, s2_fraction: float = 0.0) -> dict:
         """Ingest every session as real events and apply the gold items through the real validation gate
         (a 'perfect observer'). `drop` removes that fraction of gold items first (to check metrics actually move)."""
         rng = random.Random(seed)
         stats = {"sessions": 0, "events": 0, "items_offered": 0, "items_added": 0, "dropped": defaultdict(int)}
         for sess in sorted(world.sessions, key=lambda s: s.day):
             self.at_day(sess.day)
-            sid = self.svc.ingest.open_stream(DEV, {"namespace": sess.namespace, "kind": "coding_session"})["stream_id"]
+            # `s2_fraction` of the development sessions come from a non-user-facing agent client: their items are S2,
+            # i.e. the only ones the sleep jobs may change (S0 items are protected)
+            cl = CLI if (sess.namespace.startswith("dev/") and rng.random() < s2_fraction) else DEV
+            sid = self.svc.ingest.open_stream(cl, {"namespace": sess.namespace, "kind": "coding_session"})["stream_id"]
             id_map, seq = {}, 0
             for i, (role, text) in enumerate(sess.events):
-                r = self.svc.ingest.ingest(DEV, {"stream_id": sid, "role": role, "kind": "message", "content": text})["results"][0]
+                r = self.svc.ingest.ingest(cl, {"stream_id": sid, "role": role, "kind": "message", "content": text})["results"][0]
                 id_map[f"e{i + 1}"] = r["event_id"]
                 seq += 1
             items = [it for it in sess.items if rng.random() >= drop]
@@ -560,7 +574,7 @@ def oracle_llm(world: mg.World) -> Callable[[dict], dict]:
 
 
 # ------------------------------------------------------------------------------------------------ orchestration
-ALL = ["QA", "KU", "TMP", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT"]
+ALL = ["QA", "KU", "TMP", "KUH", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT", "SLEEP", "DRIFT", "TIER", "REB"]
 NEEDS_MODEL = {"EXT": "needs a real Observer model: run `memfab eval run EXT --model <tag>` once one is installed"}
 
 
@@ -578,7 +592,7 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
 
     try:
         main_lab = None
-        if any(s in suites for s in ("QA", "KU", "TMP", "ABS", "DEDUP", "VERB", "ACL")):
+        if any(s in suites for s in ("QA", "KU", "TMP", "KUH", "ABS", "DEDUP", "VERB", "ACL")):
             main_lab = lab_for("main")
             st = main_lab.load_gold(world)
             main_lab.at_day(max(s.day for s in world.sessions) + 1)
@@ -586,6 +600,8 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
             results["_load"] = {"metrics": {k: v for k, v in st.items() if k != "dropped"}, "dropped": st["dropped"], "passed": None}
         for s in suites:
             t0 = time.perf_counter()
+            if main_lab is not None:
+                main_lab.activate()
             if s == "QA":
                 r = suite_qa(main_lab, world)
                 other = lab_for("shuffled")
@@ -597,6 +613,12 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
                 r = suite_ku(main_lab, world)
             elif s == "TMP":
                 r = suite_tmp(main_lab, world)
+            elif s == "KUH":
+                from evals import phase4
+                r = phase4.suite_kuh(main_lab, world)
+            elif s in ("SLEEP", "DRIFT", "TIER", "REB"):
+                from evals import phase4
+                r = getattr(phase4, f"suite_{s.lower()}")(workdir / s.lower(), seed=seed, n_projects=min(n_projects, 12))
             elif s == "ABS":
                 r = suite_abs(main_lab, world)
             elif s == "DEDUP":

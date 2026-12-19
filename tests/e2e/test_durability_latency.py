@@ -34,9 +34,13 @@ class Server:
     def start(self):
         env = {**os.environ, "MEMFAB_WORKSPACE": self.ws, "PYTHONUTF8": "1"}
         env.pop("MEMFAB_SERVER__DURABILITY", None)  # default = fsync
-        self.proc = subprocess.Popen([sys.executable, "-m", "memfab.cli", "serve", "--port", str(self.port)],
-                                     cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(1200):                          # 2 min: a loaded laptop (suite + live runs) can take 20+ s
+        self.errlog = os.path.join(os.path.dirname(self.ws), "server.err.log")   # kept: a failed start must be explainable
+        with open(self.errlog, "ab") as err:
+            self.proc = subprocess.Popen([sys.executable, "-m", "memfab.cli", "serve", "--port", str(self.port)],
+                                         cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=err)
+        for _ in range(1200):
+            if self.proc.poll() is not None:                 # the process died during startup: say why, at once
+                break                          # 2 min: a loaded laptop (suite + live runs) can take 20+ s
             try:
                 c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
                 c.request("GET", "/health")
@@ -45,7 +49,8 @@ class Server:
             except (OSError, http.client.HTTPException):   # incl. a TCP self-connect echoing our own request line
                 pass
             time.sleep(0.1)
-        raise RuntimeError("server did not start")
+        tail = open(self.errlog, "rb").read()[-3000:].decode("utf-8", "replace")
+        raise RuntimeError(f"server did not start (exit={self.proc.poll()}): {tail}")
 
     def kill(self):
         self.proc.kill()

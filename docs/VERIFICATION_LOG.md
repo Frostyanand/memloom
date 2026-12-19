@@ -102,3 +102,31 @@ Run on the owner's machine: RTX 4050 6 GB, i7-13700HX, 16 GB RAM (free RAM 1.1-3
 `qwen3.5:9b` (4.86 GB weights) failed its warm-up at `num_ctx` 4096 and 8192 on the 6 GB card, so the plan's Gear-2 model
 (`qwen3.5:4b`) is required. (3) No 2B/4B observer model and no embedder exist locally and nothing was downloaded without
 the owner's permission. The scripted-model results in the Phase 3 table still prove the mechanics, not model quality.
+
+
+# Phase 4 measurements (sleep consolidation; scripted reflectors, 4 seeds, hash embedder)
+
+Command: `python -m evals.runner SLEEP DRIFT TIER KUH REB --seed N`. Gates are in `evals/runner.py` (`GATES`).
+The models are scripted (`evals/phase4.py`: `RuleReflector`, and `NoisyReflector` where 35 % of answers are wrong), so these
+measure the pipeline's guarantees, not model quality. A real-model run is `memfab eval run SLEEP --model <tag>`.
+
+| Gate | Target | seed 1 / 2 / 3 / 4 |
+|---|---|---|
+| SLEEP: integrity errors over 14 simulated nights (fresh-connection `integrity_check`, FK check, supersession targets, summary children, FTS count) | 0 | 0 / 0 / 0 / 0 |
+| SLEEP: provenance completeness of sleep-created items | 1.0 | 1.0 / 1.0 / 1.0 / 1.0 |
+| SLEEP: writes to protected content (change-log scan) | 0 | 0 / 0 / 0 / 0 |
+| SLEEP: revert of the last night restores byte-identical checksums | 1 | 1 / 1 / 1 / 1 |
+| SLEEP: malformed model output trips the breaker; mass-invalidation proposal aborts and reverts | 1 / 1 | 1 / 1 on every seed |
+| DRIFT: pinned / verbatim / core retained after 10 cycles with 35 % bad ops | 1.0 | 1.0 / 1.0 / 1.0 / 1.0 |
+| DRIFT: key-fact retention (live facts still active or covered >= 80 % by an active item) | >= 0.95 | 1.00 / 1.00 / 1.00 / 1.00 (after the two grounding guards; before: 0.917 and 0.988) |
+| TIER: closed-project attempts in default top-10 (72 / 66 queries) | <= 0.01 | 0.00 / 0.00 / 0.00 / 0.00 (before tiering 0.17-0.23) |
+| TIER: core / durable items still non-cold and retrievable | 1.0 | 1.0 / 1.0 / 1.0 / 1.0 |
+| KUH: "what did we use before X" returns old and new, both dated | >= 0.90 | 1.00 (n = 14 / 20 / 18 / 13) |
+| REB: ledgers identical after rebuild from raw | 1.0 | 1.0 / 1.0 / 1.0 / 1.0 |
+| REB: memory-item overlap (>= 0.9 token match) | >= 0.90 | 1.00 on every seed (84 items) |
+| REB: recall@10 difference | <= 2 pts | 0.0 on every seed |
+| `tests/sleep` (includes the eval gates as tests) | green | 29 passed |
+| Full non-live suite (excl. the 1,000-trial kill test) | green | 462 passed |
+
+Caveats: REB uses the scripted oracle Observer, so it measures the rebuild plumbing (raw -> L1 -> ledgers -> items ->
+embeddings), not run-to-run stability of a real model. TIER's retrievability check uses the hash embedder.

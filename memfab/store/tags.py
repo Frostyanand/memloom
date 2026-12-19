@@ -66,12 +66,16 @@ def attach(conn: sqlite3.Connection, mem_id: str, names: list[str]) -> tuple[lis
 def propose(conn: sqlite3.Connection, tag: str, parent: str, description: str | None) -> bool:
     """A proposal needs an existing ACTIVE parent and must not exist yet (or be an alias)."""
     tag = tag.strip().lower().replace(" ", "-")
-    if not tag or resolve(conn, tag) or conn.execute("SELECT 1 FROM tag WHERE tag=?", (tag,)).fetchone():
+    if not tag or resolve(conn, tag):
+        return False
+    if conn.execute("SELECT 1 FROM tag WHERE tag=?", (tag,)).fetchone():
+        # proposed again by another observation: `usage` counts proposals, `sleep_tags` accepts at >= 3
+        conn.execute("UPDATE tag SET usage=usage+1 WHERE tag=? AND status='proposed'", (tag,))
         return False
     p = resolve(conn, parent)
     if p is None:
         return False
-    conn.execute("INSERT INTO tag(tag, parent, description, usage, status, created_at) VALUES (?,?,?,0,'proposed',?)",
+    conn.execute("INSERT INTO tag(tag, parent, description, usage, status, created_at) VALUES (?,?,?,1,'proposed',?)",
                  (tag, p, (description or "")[:160], timeutil.now_iso()))
     return True
 

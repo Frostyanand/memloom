@@ -19,6 +19,7 @@ def null_llm(work: dict) -> dict:
 def advance(svc, days: int, *, llm=None, jobs=None, step_days: int = 1) -> list[dict]:
     """Move the clock forward `days` (in `step_days` nights), running a sleep night after each. Returns per-night results."""
     base = timeutil.now()
+    prev = timeutil._clock                         # restore whatever clock the caller had (a test lab, or real time)
     out = []
     try:
         for n in range(step_days, days + 1, step_days):
@@ -28,5 +29,5 @@ def advance(svc, days: int, *, llm=None, jobs=None, step_days: int = 1) -> list[
             res["day"] = n
             out.append(res)
     finally:
-        timeutil.set_clock(None)
+        timeutil.set_clock(prev)
     return out

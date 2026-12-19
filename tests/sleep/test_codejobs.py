@@ -123,3 +123,15 @@ def test_precompute_builds_resume_routine_and_master_packets(rig):
     assert out["tasks"] == 1 and out["master"] == 1
     keys = {r["key"] for r in rig.svc.db.query("SELECT key FROM precomputed_packet")}
     assert "resume_task:tk_pre" in keys and "master_brief" in keys
+
+
+def test_tag_proposals_are_counted_and_accepted_at_three(rig):
+    from memfab.store import tags as T
+    for _ in range(3):
+        rig.svc.db.write(lambda c: T.propose(c, "tech/rust", "tech", "Rust"))
+    assert rig.svc.db.query_one("SELECT usage, status FROM tag WHERE tag='tech/rust'")["usage"] == 3
+    run, out = run_job(rig, "tags")
+    assert out["accepted"] == 1 and rig.svc.db.query_one("SELECT status FROM tag WHERE tag='tech/rust'")["status"] == "active"
+    rig.svc.db.write(lambda c: T.propose(c, "tech/zig", "tech", "Zig"))
+    run, out = run_job(rig, "tags")
+    assert rig.svc.db.query_one("SELECT status FROM tag WHERE tag='tech/zig'")["status"] == "proposed"

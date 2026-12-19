@@ -94,6 +94,20 @@ def cmd_sim(args) -> int:
     return 0
 
 
+def cmd_rebuild(args) -> int:
+    """memfab rebuild --from-raw --dest DIR : derived tables rebuilt from raw into a NEW workspace (the source is untouched)."""
+    import json as _json
+    from pathlib import Path as _P
+
+    from memfab.rebuild import rebuild_from_raw
+
+    p, cfg = _paths_cfg(args)
+    print(_json.dumps(rebuild_from_raw(p.workspace, _P(args.dest), cfg, module_dir=p.module_dir, observe=True), indent=2))
+    print("observe jobs are queued, not run (they need a model): start the new workspace and the worker re-observes every stream; "
+          "run the REB eval for a scripted comparison")
+    return 0
+
+
 def cmd_backup(args) -> int:
     from memfab.service import MemoryService
 
@@ -306,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("migrate").set_defaults(fn=cmd_migrate)
     sub.add_parser("setup").set_defaults(fn=cmd_setup)
     sub.add_parser("backup").set_defaults(fn=cmd_backup)
+    rb = sub.add_parser("rebuild"); rb.add_argument("--from-raw", action="store_true", required=True)
+    rb.add_argument("--dest", required=True); rb.set_defaults(fn=cmd_rebuild)
     sl = sub.add_parser("sleep"); sl.add_argument("action", choices=["status", "run", "runs", "revert"])
     sl.add_argument("run_id", nargs="?"); sl.add_argument("--jobs"); sl.set_defaults(fn=cmd_sleep)
     sm = sub.add_parser("sim"); sm.add_argument("action", choices=["advance"]); sm.add_argument("--days", type=int, required=True)

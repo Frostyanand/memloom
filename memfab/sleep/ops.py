@@ -171,6 +171,10 @@ def op_merge(svc, conn, ctx, raw, idm, unit):
         return "bad_text"
     if not grounded(text, [r["text"] + " " + (r["verbatim"] or "") for r in rows], 0.6):
         return "ungrounded_text"
+    # "merge only items that say the same thing": the merged text must still carry each child's content
+    # (a merge that silently drops one fact is the drift this guard exists to stop)
+    if any(not grounded(r["text"], [text], 0.8) for r in rows):
+        return "merge_loses_content"
     mids = [r["mem_id"] for r in rows]
     sub = _majority([r["subtype"] for r in rows])
     imp = max(r["importance"] for r in rows)
@@ -219,6 +223,9 @@ def op_supersede(svc, conn, ctx, raw, idm, unit):
     text = (raw.get("new_text") or "").strip()
     if not 8 <= len(text) <= 400 or not raw.get("reason"):
         return "bad_text_or_reason"
+    pool = [old["text"], old["verbatim"] or ""] + [svc.raw_text(e) or "" for e in _evidence(conn, [old_id])[:3]]
+    if not grounded(text, pool, 0.6):
+        return "ungrounded_text"          # a rewrite must be supported by the item or its own evidence
     nid = ctx.new_item(
         conn, namespace=old["namespace"], type=old["type"], subtype=old["subtype"], text=text, verbatim=None,
         importance=old["importance"], criticality=old["criticality"], trust=_not_sleep_s0(old["trust"]),
