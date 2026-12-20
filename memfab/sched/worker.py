@@ -345,6 +345,13 @@ class Worker:
                 return "p0"
             if gear == 2 and any(l.get("module") != OWN_MODULE for l in leases):
                 return "other_lease"
+            if gear == 2 and hasattr(self.runtime, "services"):
+                try:                                    # another module is serving a request through Core (e.g. speech)
+                    if any(s.get("module", s.get("id")) != OWN_MODULE and (s.get("active_requests") or 0) > 0
+                           for s in self.runtime.services()):
+                        return "other_active"
+                except CoreError:
+                    pass
         if gear == 2 and self.now() - self._last_stop_poll >= 1.0:
             self._last_stop_poll = self.now()
             try:

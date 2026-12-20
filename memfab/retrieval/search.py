@@ -19,7 +19,7 @@ from memfab.retrieval.pack import Section, assemble, interleave
 from memfab.store import retention
 from memfab.store.memory import item_dict
 
-CHANNEL_W = {"C1": 1.0, "C2": 1.0, "C3": 0.8, "C3h": 0.4, "C4": 0.6, "C5": 0.7}
+CHANNEL_W = {"C1": 1.0, "C2": 1.0, "C3": 0.8, "C3h": 0.4, "C4": 0.6, "C5": 0.7, "C6": 0.7, "C7": 0.5}   # C6/C7: emotion cues (buddy)
 _STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "it", "was", "were", "what", "did", "do",
          "does", "we", "i", "you", "about", "that", "this", "with", "how", "why", "when", "where", "which", "are", "be",
          "been", "my", "me", "our", "so", "at", "by", "from", "as", "have", "has", "had", "s", "t", "us", "who", "whom",
@@ -150,7 +150,9 @@ class Retriever:
 
     def _filters(self, scopes, *, statuses, types, subtypes, include_cold, alias="m") -> tuple[str, list]:
         where, params = ns_where(f"{alias}.namespace", scopes)
-        clauses = [where, f"{alias}.privacy <> 'private'", f"{alias}.status IN (%s)" % ",".join("?" * len(statuses))]
+        clauses = [where, f"{alias}.status IN (%s)" % ",".join("?" * len(statuses))]
+        if not self.svc.vault_mode:                       # private items exist only in the vault; everywhere else they are invisible
+            clauses.insert(1, f"{alias}.privacy <> 'private'")
         params += list(statuses)
         if types:
             clauses.append(f"{alias}.type IN (%s)" % ",".join("?" * len(types)))
@@ -163,7 +165,7 @@ class Retriever:
         return " AND ".join(clauses), params
 
     # ------------------------------------------------------------------ channels
-    def _c1_fts(self, conn, q: str, scopes, flt, k: int, skip: frozenset = frozenset()) -> list[dict]:
+    def _c1_fts(self, conn, q: str, scopes, flt, k: int, skip: frozenset = frozenset(), min_cov: float = 0.5) -> list[dict]:
         toks = list(dict.fromkeys(content_tokens(q)))
         if not toks:
             return []
@@ -181,7 +183,7 @@ class Retriever:
             for r in rows:
                 have = {stem(t) for t in content_tokens(r["text"] + " " + (r["verbatim"] or "") + " " + (r["cues_json"] or ""))}
                 cov = sum(w for s_, w in weights.items() if s_ in have) / total
-                if cov >= 0.5:
+                if cov >= min_cov:
                     d = dict(r)
                     d["_cov"] = cov
                     out.append(d)
@@ -232,6 +234,17 @@ class Retriever:
                 out.append(r)
         return out
 
+    def _c_emotion(self, conn, flt, label, subtype, k: int) -> list[dict]:
+        """Items that carry the same feeling (or are support experiences), strongest and newest first."""
+        where, params = flt
+        extra, ep = "", []
+        if label:
+            extra, ep = " AND m.emotion_label=?", [label]
+        rows = conn.execute(f"SELECT m.* FROM memory m WHERE {where}{extra} AND m.type='personal' "
+                            "ORDER BY (m.importance * (0.5 + COALESCE(m.arousal, 0))) DESC, m.recorded_at DESC LIMIT ?",
+                            (*params, *ep, k)).fetchall()
+        return [dict(r) for r in rows]
+
     def _c3_entities(self, conn, entity_ids: list[str], flt, k: int, hop: bool) -> list[dict]:
         if not entity_ids:
             return []
@@ -267,11 +280,12 @@ class Retriever:
             return []
         where, params = ns_where("s.namespace", scopes)
         cutoff = timeutil.iso(now - timedelta(hours=24))
+        priv = "" if self.svc.vault_mode else "AND s.privacy<>'private'"
         match = " OR ".join(f'"{t}"' for t in toks[:24])
         rows = conn.execute(
             "SELECT e.event_id, e.ts, e.role, e.trust, e.filtered_text, s.namespace, s.task_id, s.stream_id "
             "FROM event_fts f JOIN event_index e ON e.event_id=f.event_id JOIN stream s ON s.stream_id=e.stream_id "
-            f"WHERE event_fts MATCH ? AND {where} AND s.privacy<>'private' AND e.seq>s.observed_seq "
+            f"WHERE event_fts MATCH ? AND {where} {priv} AND e.seq>s.observed_seq "
             "AND (s.status='open' OR e.ts>=?) ORDER BY bm25(event_fts) LIMIT ?", (match, *params, cutoff, k)).fetchall()
         weights = {stem(t): self.df.idf(conn, t) for t in toks}
         total = sum(weights.values()) or 1.0
@@ -292,15 +306,19 @@ class Retriever:
     def search(self, *, query: str, scopes: list[str], intent: str = "recall", budget: int | None = None,
                types: list[str] | None = None, subtypes: list[str] | None = None, time_range: dict | None = None,
                include_cold: bool = False, historical: bool | None = None, client_id: str = "?",
-               rerank: bool | None = None, extra_filter_task: str | None = None, log_access: bool = True) -> dict:
+               rerank: bool | None = None, extra_filter_task: str | None = None, log_access: bool = True,
+               buddy: bool = False, qvec=None, extra_cues: bool = False) -> dict:
         t0 = time.perf_counter()
         cfg, svc = self.cfg, self.svc
         conn = svc.db.read()
         now = timeutil.now()
         scopes = [s for s in scopes if not s.endswith("!share")]
         personal = any(pattern_matches(p, "life") or p.startswith(("life", "buddy")) or p == "*" for p in scopes)
+        if qvec is None and (buddy or (personal and svc.embedder.semantic)):
+            qvec = svc.embed.embed_query(query)                    # one embedding serves emotion cues and the vector channel
         u = U.understand(conn, query, scopes, gaz=self.gaz, now=now, tz=cfg.time.timezone, personal=personal,
-                         embedder=svc.embedder if personal else None, emotion=self.emotion() if personal else None)
+                         embedder=svc.embedder if personal else None, emotion=self.emotion() if personal else None,
+                         buddy=buddy, qvec=qvec)
         if time_range:
             from datetime import date as _d
             f, t_ = time_range.get("from"), time_range.get("to")
@@ -332,14 +350,15 @@ class Retriever:
                     c.cos = max(c.cos, cos[rank - 1])
 
         eskip = frozenset(t for _, n in u.entities for t in content_tokens(n))
-        c1 = self._c1_fts(conn, query, scopes, flt, k, eskip)
+        c1 = self._c1_fts(conn, query, scopes, flt, k, eskip, min_cov=0.3 if buddy else 0.5)   # chat is padded with filler words
         add("C1", c1)
         try:
             # A semantic embedder always adds the vector channel (paraphrase). The hash fallback only adds fuzzy typo
             # tolerance, so it is skipped when lexical search already found enough, and on big corpora (a 100K-item scan costs
             # 50-190 ms).
             if svc.embedder.semantic or (len(c1) < 3 and self.df.n(conn) <= 30000):
-                qvec = svc.embed.embed_query(query)
+                if qvec is None:
+                    qvec = svc.embed.embed_query(query)
                 vh = self._c2_vec(conn, qvec, scopes, flt, k)
                 add("C2", [r for r, _ in vh], [c for _, c in vh])
         except Exception:                                   # no vectors yet / index missing: other channels still work
@@ -347,8 +366,9 @@ class Retriever:
         eids = [e for e, _ in u.entities]
         enames = [n for _, n in u.entities]
         if eids:
-            add("C3", self._entity_supported(conn, self._c3_entities(conn, eids, flt_cold, k, hop=False), query, enames))
-            add("C3h", self._entity_supported(conn, self._c3_entities(conn, eids, flt_cold, k, hop=True), query, enames))
+            sup = (lambda rows: rows) if buddy else (lambda rows: self._entity_supported(conn, rows, query, enames))
+            add("C3", sup(self._c3_entities(conn, eids, flt_cold, k, hop=False)))       # a person's name is a topic by itself in chat
+            add("C3h", sup(self._c3_entities(conn, eids, flt_cold, k, hop=True)))
             for fct in u.facets:
                 if fct.name == "F5":
                     rows = [r for r in self._c3_entities(conn, eids, flt_cold, k, hop=False)
@@ -359,6 +379,12 @@ class Retriever:
             add("C4", self._supported(conn, self._c4_time(conn, u.time_range, flt_cold, k), query,
                                       enames + [u.time_range.phrase or ""]))
         add("C5", self._c5_raw(conn, query, scopes, 20, now))
+        if buddy and u.emotion and u.emotion["label"] != "neutral":     # implicit emotional cue: no names, only a feeling
+            add("C6", self._c_emotion(conn, flt, u.emotion["label"], None, k))
+            if u.emotion["valence"] < -0.2:
+                add("C7", self._c_emotion(conn, self._filters(scopes, statuses=statuses, types=None,
+                                                              subtypes=("support_experience",), include_cold=True),
+                                          None, "support_experience", k))
         t_chan = time.perf_counter()
 
         # ---- fusion
@@ -547,7 +573,7 @@ class Retriever:
                 extra_where: str = "", extra_params: tuple = ()) -> list[dict]:
         conn = self.svc.db.read()
         where, params = ns_where("m.namespace", scopes)
-        q = [where, "m.status IN ('active','tentative')", "m.privacy<>'private'",
+        q = [where, "m.status IN ('active','tentative')", "(m.privacy<>'private' OR %d)" % int(self.svc.vault_mode),
              "m.subtype IN (%s)" % ",".join("?" * len(subtypes))]
         params += list(subtypes)
         if namespace:

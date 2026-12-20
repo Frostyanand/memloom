@@ -465,3 +465,20 @@ def test_core_client_error_mapping():
     assert loc.acquire("m")["endpoint_url"] == "http://127.0.0.1:5" and not loc.p0_active()
     with pytest.raises(cc.CoreUnavailable):
         cc.LocalRuntime("").acquire("m")
+
+
+def test_a_running_gear2_job_yields_when_another_module_starts_serving_a_request(lv):
+    """Speech goes through Core's proxy without taking a lease; Core still reports it as an active request."""
+    ol = FakeOllama().start()
+    core = FakeCore(ol.url).start()
+    w, api = mk_worker(lv, ol, core)
+    w._heartbeat = lambda job_id: True
+    w._last_stop_poll = float("inf")                            # skip the service-side stop poll: only Core signals here
+    assert w._should_stop("j", 2) is None
+    core.active_requests["audio-engine"] = 1
+    assert w._should_stop("j", 2) == "other_active"
+    assert w._should_stop("j", 1) is None                      # a CPU job does not touch the GPU: it keeps going
+    core.active_requests["audio-engine"] = 0
+    core.active_requests["memory-fabric"] = 3                  # our own requests never stop us
+    assert w._should_stop("j", 2) is None
+    ol.stop(); core.stop(); api.close()

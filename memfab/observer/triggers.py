@@ -49,9 +49,14 @@ def ensure_observe_job(conn: sqlite3.Connection, st, priority: int, trigger: str
 def check(conn: sqlite3.Connection, cfg, stream_id: str, trigger: str) -> str | None:
     """Evaluate triggers for a stream. `trigger` in event|close|checkpoint|task_status."""
     st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (stream_id,)).fetchone()
-    if st is None or st["incognito"] or st["privacy"] == "private":   # private streams go through the vault (Phase 5)
+    if st is None or st["incognito"]:
         return None
     if trigger == "event":
+        if st["namespace"].split("/")[0] == "buddy":               # a conversation: every N user turns, not by token volume
+            turns = conn.execute("SELECT COUNT(*) c FROM event_index WHERE stream_id=? AND seq>? AND role IN ('user','voice_user')",
+                                 (st["stream_id"], st["observed_seq"])).fetchone()["c"]
+            if turns >= cfg.observer.buddy_trigger_turns:
+                return ensure_observe_job(conn, st, PRIORITY["buddy"], "buddy")
         if st["unobserved_tokens"] >= cfg.observer.trigger_tokens:
             return ensure_observe_job(conn, st, PRIORITY["threshold"], "threshold")
         return None
@@ -64,7 +69,7 @@ def idle_sweep(conn: sqlite3.Connection, cfg) -> int:
     """Streams idle >= 10 min with >= 500 unobserved tokens (plan 12.1 trigger 6)."""
     cutoff = timeutil.iso(timeutil.now() - timedelta(seconds=IDLE_SECONDS))
     n = 0
-    for st in conn.execute("SELECT * FROM stream WHERE status='open' AND privacy<>'private' AND incognito=0 AND "
+    for st in conn.execute("SELECT * FROM stream WHERE status='open' AND incognito=0 AND "
                            "unobserved_tokens>=?", (IDLE_MIN_TOKENS,)).fetchall():
         last = conn.execute("SELECT MAX(ts) t FROM event_index WHERE stream_id=?", (st["stream_id"],)).fetchone()["t"]
         if last and last < cutoff and ensure_observe_job(conn, st, PRIORITY["idle"], "idle"):
@@ -92,7 +97,7 @@ def enqueue_upgrade(conn: sqlite3.Connection, cfg, st) -> str | None:
     """One `upgrade:<stream>:<from>-<to>` job for the range upgraded_seq < seq <= observed_seq (Gear 2; Gear 3 only
     for normal-privacy streams when the owner opted in)."""
     frm, to = st["upgraded_seq"] + 1, st["observed_seq"]
-    if frm > to or st["privacy"] == "private" or st["incognito"]:
+    if frm > to or st["incognito"]:
         return None
     live = conn.execute("SELECT 1 FROM job WHERE kind='upgrade' AND status IN ('queued','leased') AND "
                         "json_extract(payload_json,'$.stream_id')=?", (st["stream_id"],)).fetchone()
@@ -112,7 +117,7 @@ def nightly_upgrades(conn: sqlite3.Connection, cfg) -> int:
     if room <= 0:
         return 0
     n = 0
-    for st in conn.execute("SELECT * FROM stream WHERE upgraded_seq < observed_seq AND privacy<>'private' AND incognito=0 "
+    for st in conn.execute("SELECT * FROM stream WHERE upgraded_seq < observed_seq AND incognito=0 "
                            "ORDER BY COALESCE(closed_at, opened_at) DESC, last_seq DESC").fetchall():
         if n >= room:
             break

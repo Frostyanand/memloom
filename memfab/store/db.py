@@ -27,12 +27,22 @@ PRAGMAS = (
 MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 
 
-def connect(path: Path | str, *, load_vec: bool = True, read_only: bool = False) -> sqlite3.Connection:
-    """Open a connection with the fabric pragmas. Autocommit mode: callers manage transactions."""
+def connect(path: Path | str, *, load_vec: bool = True, read_only: bool = False, key: str | None = None):
+    """Open a connection with the fabric pragmas. Autocommit mode: callers manage transactions.
+    `key` (64 hex chars) opens the file as a SQLCipher database (the buddy vault); a wrong key raises on first use."""
     uri = f"file:{Path(path).as_posix()}?mode=ro" if read_only else None
-    conn = sqlite3.connect(uri or str(path), uri=bool(uri), isolation_level=None, check_same_thread=False,
-                           timeout=5.0)
-    conn.row_factory = sqlite3.Row
+    if key is not None:
+        from sqlcipher3 import dbapi2 as cipher
+
+        conn = cipher.connect(uri or str(path), uri=bool(uri), isolation_level=None, check_same_thread=False, timeout=5.0)
+        conn.execute(f"PRAGMA key = \"x'{key}'\"")
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()          # fails here, not later, on a wrong key
+        conn.row_factory = cipher.Row
+        load_vec = False                                                         # the vault uses an in-RAM numpy index
+    else:
+        conn = sqlite3.connect(uri or str(path), uri=bool(uri), isolation_level=None, check_same_thread=False,
+                               timeout=5.0)
+        conn.row_factory = sqlite3.Row
     for p in PRAGMAS:
         if read_only and p.startswith("PRAGMA journal_mode"):
             continue
@@ -56,15 +66,16 @@ class WriterClosed(RuntimeError):
 class Database:
     """One database file with a dedicated writer thread (single writer) and thread-local readers."""
 
-    def __init__(self, path: Path | str, *, load_vec: bool = True):
+    def __init__(self, path: Path | str, *, load_vec: bool = True, key: str | None = None):
         self.path = Path(path)
         self.load_vec = load_vec
+        self.key = key
         self._q: queue.Queue = queue.Queue()
         self._closed = False
         self._local = threading.local()
         self._readers: list[sqlite3.Connection] = []
         self._readers_lock = threading.Lock()
-        self._conn = connect(self.path, load_vec=load_vec)
+        self._conn = connect(self.path, load_vec=load_vec, key=key)
         self._thread = threading.Thread(target=self._run, name=f"writer:{self.path.name}", daemon=True)
         self._thread.start()
 
@@ -147,7 +158,7 @@ class Database:
     def read(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = connect(self.path, load_vec=self.load_vec)
+            conn = connect(self.path, load_vec=self.load_vec, key=self.key)
             conn.execute("PRAGMA query_only=ON")
             self._local.conn = conn
             with self._readers_lock:
@@ -176,7 +187,14 @@ class Database:
             self._readers.clear()
 
     def checkpoint(self) -> None:
-        self.write(lambda c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall())
+        def _do(conn):
+            conn.execute("COMMIT")                      # the writer wraps us in BEGIN IMMEDIATE; a checkpoint needs none
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                conn.execute("BEGIN IMMEDIATE")
+
+        self.write(_do)
 
     def backup_to(self, dest: Path) -> Path:
         dest = Path(dest)
@@ -215,27 +233,39 @@ def current_version(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'").fetchone()
     if not row:
         return 0
-    r = conn.execute("SELECT MAX(version) AS v FROM schema_version").fetchone()
+    r = conn.execute("SELECT MAX(version) AS v FROM schema_version WHERE version < 1000").fetchone()
     return int(r["v"] or 0)
 
 
+VAULT_VERSION_BASE = 1000      # vault-only migrations (v0001_*.sql) are recorded as 1001, 1002, ...
+
+
+def migrate_vault(path: Path | str, key: str, *, backup_dir: Path | None = None) -> int:
+    """The vault has the same core schema as memory.db (migrations 0001-...) plus its own tables (v0001_*.sql)."""
+    migrate(path, backup_dir=backup_dir, load_vec=False, key=key)
+    return migrate(path, backup_dir=backup_dir, prefix_v=True, load_vec=False, key=key, version_base=VAULT_VERSION_BASE)
+
+
 def migrate(path: Path | str, *, backup_dir: Path | None = None, directory: Path = MIGRATIONS_DIR,
-            prefix_v: bool = False, load_vec: bool = True) -> int:
+            prefix_v: bool = False, load_vec: bool = True, key: str | None = None, version_base: int = 0) -> int:
     """Apply pending numbered migrations (backup first when the DB already has data). Returns version."""
     path = Path(path)
     existed = path.exists() and path.stat().st_size > 0
-    conn = connect(path, load_vec=load_vec)
+    conn = connect(path, load_vec=load_vec, key=key)
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL)")
         cur = current_version(conn)
+        if version_base:
+            cur_v = [r[0] for r in conn.execute("SELECT version FROM schema_version WHERE version > ?", (version_base,))]
+            cur = max(cur_v) - version_base if cur_v else 0
         pending = [(v, p) for v, p in migration_files(directory, prefix_v) if v > cur]
         if not pending:
-            return cur
+            return cur + version_base if version_base else cur
         if existed and cur > 0 and backup_dir is not None:
             backup_dir = Path(backup_dir)
             backup_dir.mkdir(parents=True, exist_ok=True)
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            shutil.copy2(path, backup_dir / f"{path.stem}-premigrate-v{cur}.db")
+            shutil.copy2(path, backup_dir / f"{path.stem}-premigrate-v{cur}.db")      # (encrypted files copy as-is)
         for v, p in pending:
             sql = p.read_text(encoding="utf-8")
             conn.execute("BEGIN IMMEDIATE")
@@ -243,7 +273,7 @@ def migrate(path: Path | str, *, backup_dir: Path | None = None, directory: Path
                 for stmt in _split_sql(sql):
                     conn.execute(stmt)
                 conn.execute("INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
-                             (v, timeutil.now_iso()))
+                             (v + version_base, timeutil.now_iso()))
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:

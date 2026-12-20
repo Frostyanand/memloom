@@ -227,27 +227,59 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
 
     @app.post("/v1/memories/{ident}/pin")
     def pin(ident: str, request: Request, c: Client = Depends(current)):
-        return svc_of(request).memops.pin(c, ident, True)
+        return svc_of(request).pin(c, ident, True)
 
     @app.post("/v1/memories/{ident}/unpin")
     def unpin(ident: str, request: Request, c: Client = Depends(current)):
-        return svc_of(request).memops.pin(c, ident, False)
+        return svc_of(request).pin(c, ident, False)
 
     @app.post("/v1/memories/{ident}/suppress")
     def suppress(ident: str, request: Request, c: Client = Depends(current)):
-        return svc_of(request).memops.suppress(c, ident, True)
+        return svc_of(request).suppress(c, ident, True)
 
     @app.post("/v1/memories/{ident}/unsuppress")
     def unsuppress(ident: str, request: Request, c: Client = Depends(current)):
-        return svc_of(request).memops.suppress(c, ident, False)
+        return svc_of(request).suppress(c, ident, False)
 
     @app.post("/v1/memories/{ident}/closure")
     def closure(ident: str, body: S.Closure, request: Request, c: Client = Depends(current)):
-        return svc_of(request).memops.closure(c, ident, body.closure_status)
+        return svc_of(request).closure(c, ident, body.closure_status)
 
     @app.post("/v1/feedback")
     def feedback(body: S.Feedback, request: Request, c: Client = Depends(current)):
         return svc_of(request).feedback(c, body.model_dump())
+
+    # ---------------------------------------------------------------- buddy (plan 18.4, 18.6)
+    def buddy_client(c: Client = Depends(current)) -> Client:
+        if not c.can_read("buddy"):
+            raise scope_denied("this client may not use the buddy endpoints", namespace="buddy")
+        return c
+
+    @app.post("/v1/buddy/turn-context")
+    def buddy_turn(body: S.BuddyTurn, request: Request, c: Client = Depends(buddy_client)):
+        return svc_of(request).buddy.turn_context(c, body.model_dump(exclude_none=True))
+
+    @app.post("/v1/buddy/prefetch")
+    def buddy_prefetch(body: S.BuddyPrefetch, request: Request, c: Client = Depends(buddy_client)):
+        return svc_of(request).buddy.prefetch(c, body.model_dump(exclude_none=True))
+
+    @app.get("/v1/admin/vault")
+    def vault_status(request: Request, c: Client = Depends(admin)):
+        v = svc_of(request).vault
+        return {"state": v.state(), "key_file": v.key_file.exists(), "recovery_kit_on_disk": v.kit_file.exists(),
+                "last_error": v.last_error}
+
+    @app.post("/v1/admin/vault/init")
+    def vault_init(body: S.VaultInit, request: Request, c: Client = Depends(admin)):
+        return svc_of(request).vault.init(body.recovery_passphrase)
+
+    @app.post("/v1/admin/vault/lock")
+    def vault_lock(request: Request, c: Client = Depends(admin)):
+        return svc_of(request).vault.lock()
+
+    @app.post("/v1/admin/vault/unlock")
+    def vault_unlock(request: Request, c: Client = Depends(admin)):
+        return svc_of(request).vault.unlock()
 
     @app.get("/v1/blocks")
     def blocks(request: Request, scope: str | None = None, c: Client = Depends(current)):

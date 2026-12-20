@@ -31,6 +31,7 @@ OBSERVER_ROLES_EXCLUDED_KINDS = {"thinking"}
 class IngestService:
     def __init__(self, db: Database, raw: RawStore, cfg, *, on_event: Callable[[dict], None] | None = None):
         self.db, self.raw, self.cfg = db, raw, cfg
+        self.vault_mode = False          # True for the encrypted buddy store: raw goes to raw_event, never to files
         self.assembler = deltamod.DeltaAssembler()
         self.on_event = on_event or (lambda e: None)
         self.on_observer_check: Callable[[sqlite3.Connection, dict], None] | None = None  # Phase 2 hook
@@ -46,8 +47,8 @@ class IngestService:
         if not client.can_write(ns):
             raise scope_denied(f"client {client.client_id!r} may not write namespace {ns!r}", namespace=ns)
         privacy = auth.privacy_for_namespace(ns)
-        if privacy == "private":
-            raise vault_locked()  # buddy vault arrives in Phase 5
+        if (privacy == "private") != self.vault_mode:
+            raise vault_locked() if privacy == "private" else invalid("only buddy streams live in the vault")
         return self.db.write(lambda c: self._open_stream(c, client, req, ns, kind, privacy))
 
     def _open_stream(self, conn, client, req, ns, kind, privacy) -> dict:
@@ -66,7 +67,7 @@ class IngestService:
                     conn.execute("UPDATE stream SET task_id=? WHERE stream_id=?", (tid, row["stream_id"]))
                 return {"stream_id": row["stream_id"], "task_id": tid, "existing": True}
         now = timeutil.now_iso()
-        stream_id = ids.new_id("st")
+        stream_id = ids.new_id("sb" if self.vault_mode else "st")      # "sb_" ids route to the vault
         task_id = req.get("task_id")
         routine_id = req.get("routine_id")
         project_id = req.get("project_id")
@@ -76,7 +77,7 @@ class IngestService:
             taskled.create_task(conn, task_id=task_id, namespace=ns, title=req.get("title") or task_id,
                                 project_id=project_id, owner_module=client.client_id)
         incognito = bool(req.get("incognito"))
-        raw_path = None if incognito else RawStore.rel_path_for(stream_id, now)
+        raw_path = None if (incognito or self.vault_mode) else RawStore.rel_path_for(stream_id, now)
         conn.execute("INSERT INTO stream(stream_id, module, namespace, kind, task_id, routine_id, project_id, title, "
                      "status, privacy, incognito, external_ref, opened_at, raw_path, meta_json) "
                      "VALUES (?,?,?,?,?,?,?,?, 'open', ?,?,?,?,?,?)",
@@ -210,8 +211,8 @@ class IngestService:
             if not client.can_write(ns):
                 raise scope_denied("namespace not writable", namespace=ns)
             privacy = auth.privacy_for_namespace(ns)
-            if privacy == "private":
-                raise vault_locked()
+            if (privacy == "private") != self.vault_mode:
+                raise vault_locked() if privacy == "private" else invalid("only buddy streams live in the vault")
             ev = dict(ev)
             ev["stream_id"] = self._open_stream(conn, client, req, ns, kind, privacy)["stream_id"]
         st = self._require_stream(conn, client, ev["stream_id"])
@@ -256,7 +257,7 @@ class IngestService:
         blob_ref = None
         full_content = content
         blob_sha8 = None
-        if len(content) > filters.BLOB_THRESHOLD:
+        if len(content) > filters.BLOB_THRESHOLD and not self.vault_mode:     # the vault keeps big payloads inline (encrypted)
             blob_ref, sha = self.raw.put_blob(content)
             blob_sha8 = sha[:8]
             content = content[: filters.BLOB_PREVIEW]
@@ -296,6 +297,10 @@ class IngestService:
                       "trust": tier, "privacy": st["privacy"], "content": content, "blob_ref": blob_ref,
                       "meta": meta, "idem_key": idem}
             raw_offset, raw_length = self.raw.append(st["raw_path"], record)
+        elif self.vault_mode and not st["incognito"]:
+            conn.execute("INSERT INTO raw_event(event_id, stream_id, seq, ts, role, kind, content, meta_json, idem_key) "
+                         "VALUES (?,?,?,?,?,?,?,?,?)", (event_id, stream_id, seq, ts, role, kind, full_content,
+                                                        json.dumps(meta) if meta else None, idem))
 
         rec = {"event_id": event_id, "stream_id": stream_id, "seq": seq, "ts": ts, "ingested_at": ingested_at,
                "role": role, "kind": kind, "trust": tier, "privacy": st["privacy"], "tool_name": tool_name,

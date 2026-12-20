@@ -47,7 +47,7 @@ class MemOps:
         if ns != "life" and not client.can_write(ns):
             raise scope_denied(f"client {client.client_id!r} may not write namespace {ns!r}", namespace=ns)
         privacy = auth.privacy_for_namespace(ns)
-        if privacy == "private":
+        if privacy == "private" and not self.svc.vault_mode:
             from memfab.errors import vault_locked
             raise vault_locked()
         trust = "S0" if user_origin else "S2"

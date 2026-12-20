@@ -164,6 +164,7 @@ class Sleep(_S):
 
 
 class Buddy(_S):
+    auto_unlock: bool = True
     hot_sessions: int = 10
     prefetch_ttl_sec: int = 10
     vault_passphrase: bool = False

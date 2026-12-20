@@ -40,6 +40,7 @@ class MemoryService:
     def __init__(self, paths: pathsmod.Paths, cfg: cfgmod.Config):
         self.paths, self.cfg = paths, cfg
         paths.ensure_workspace()
+        self.vault_mode = False                       # True on the vault-bound copy (see buddy/vault.py)
         self.started_at = timeutil.now_iso()
         self.metrics = Metrics()
         self.bus = EventBus()
@@ -72,6 +73,15 @@ class MemoryService:
         if not self.db.query("SELECT 1 FROM api_client LIMIT 1"):
             self.first_run_tokens = self.registry.issue_defaults()
             self._write_worker_token()
+        from memfab.buddy.vault import Vault
+        self.vault = Vault(self)
+        from memfab.buddy.service import BuddyService
+        self.buddy = BuddyService(self)
+        if cfg.buddy.auto_unlock and self.vault.key_file.exists():
+            try:
+                self.vault.unlock()
+            except ApiError:
+                pass                                  # stays locked; /health says so and buddy calls return 423
         self.recovery = self.ingest.recover()
         self.spool_drained = self.drain_spool()
 
@@ -87,6 +97,7 @@ class MemoryService:
     def close(self) -> None:
         try:
             self.scheduler.stop()
+            self.vault.lock()
             for ev in self.ingest.assembler.flush_all():
                 pass
             self.db.close()
@@ -95,6 +106,9 @@ class MemoryService:
 
     def raw_text(self, event_id: str) -> str | None:
         """Raw (redacted) content of an event, for verbatim checks beyond the filtered text."""
+        if self.vault_mode:
+            r = self.db.query_one("SELECT content FROM raw_event WHERE event_id=?", (event_id,))
+            return r["content"] if r else None
         row = self.db.query_one("SELECT e.raw_offset, e.raw_length, e.blob_ref, s.raw_path FROM event_index e "
                                 "JOIN stream s USING(stream_id) WHERE e.event_id=?", (event_id,))
         if row is None:
@@ -115,40 +129,61 @@ class MemoryService:
         if 2 in usable and not self.scheduler.gear2_recheck():
             usable.remove(2)
         cloud_kinds = list(self.cfg.cloud.allowed_job_kinds) + (["upgrade"] if self.cfg.cloud.upgrade_on_cloud else [])
-        job = self.db.write(lambda c: jobstore.lease_next(c, usable, "worker", cloud_kinds=cloud_kinds)) if usable else None
+        vs = self.vault.stack
+        for tgt, cloud in ((self, cloud_kinds), (vs, [])):          # the buddy's queue never reaches Gear 3
+            if tgt is None or not usable:
+                continue
+            got = self._next_job_in(tgt, usable, cloud, st)
+            if got is not None:
+                return got
+        return {"job": None, "pause": False, "gears": st["gears"]}
+
+    def _next_job_in(self, tgt, usable: list[int], cloud_kinds: list[str], st: dict) -> dict | None:
+        job = tgt.db.write(lambda c: jobstore.lease_next(c, usable, "worker", cloud_kinds=cloud_kinds))
         if job is None:
-            return {"job": None, "pause": False, "gears": st["gears"]}
+            return None
         ok = [g for g in usable if job["min_gear"] <= g <= job["max_gear"]
               and (g != 3 or jobstore.gear3_eligible(job, cloud_kinds))]
         if job["kind"] == "observe":
-            backlog = self.db.query_one("SELECT COALESCE(SUM(unobserved_tokens),0) t FROM stream WHERE status='open'")["t"]
+            backlog = tgt.db.query_one("SELECT COALESCE(SUM(unobserved_tokens),0) t FROM stream WHERE status='open'")["t"]
             big = backlog > self.cfg.gear2.backlog_tokens_for_observe
             gear = 2 if (2 in ok and big and job["min_gear"] <= 2) else min(ok)
         else:
             gear = max(ok)
-        work = self.sleep.prepare(job, gear) if job["kind"].startswith("sleep_") else self.observer.prepare(job, gear)
+        work = tgt.sleep.prepare(job, gear) if job["kind"].startswith("sleep_") else tgt.observer.prepare(job, gear)
         self.scheduler.note_job_gear(job["job_id"], job["kind"], gear)
         return {"job": {"job_id": job["job_id"], "kind": job["kind"], "priority": job["priority"]}, "work": work,
                 "pause": False}
 
+    def _for_job(self, job_id: str):
+        """Which store holds a job: the main queue, or the buddy's queue inside the vault."""
+        if self.db.query_one("SELECT 1 FROM job WHERE job_id=?", (job_id,)) is not None:
+            return self
+        vs = self.vault.stack
+        if vs is not None and vs.db.query_one("SELECT 1 FROM job WHERE job_id=?", (job_id,)) is not None:
+            return vs
+        return self
+
     def apply_observation(self, body: dict) -> dict:
         jid, gear = body.get("job_id"), int(body.get("gear") or 1)
+        tgt = self._for_job(jid)
         try:
-            row = self.db.query_one("SELECT kind FROM job WHERE job_id=?", (jid,))
-            engine = self.sleep if (row and row["kind"].startswith("sleep_")) else self.observer
+            row = tgt.db.query_one("SELECT kind FROM job WHERE job_id=?", (jid,))
+            engine = tgt.sleep if (row and row["kind"].startswith("sleep_")) else tgt.observer
             summary = engine.apply(jid, gear, body.get("output") or {}, body.get("extractor") or "observer:unknown")
             return {"ok": True, "summary": summary}
         except obs_schema.SchemaError as e:
-            st = self.observer.fail(jid, f"schema: {e}", gear=gear, kind="incomplete" if str(e).startswith("incomplete") else "schema")
+            st = tgt.observer.fail(jid, f"schema: {e}", gear=gear, kind="incomplete" if str(e).startswith("incomplete") else "schema")
             return {"ok": False, "error": f"schema: {str(e)[:300]}", "status": st["status"]}
 
     def job_fail(self, job_id: str, body: dict) -> dict:
-        res = self.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
-                                 kind=body.get("kind") or "error")
+        tgt = self._for_job(job_id)
+        res = tgt.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
+                                kind=body.get("kind") or "error")
         if (body.get("kind") or "error") in ("error", "schema", "timeout", "incomplete"):
-            row = self.db.query_one("SELECT kind FROM job WHERE job_id=?", (job_id,))
+            row = tgt.db.query_one("SELECT kind FROM job WHERE job_id=?", (job_id,))
             if row and row["kind"].startswith("sleep_"):
-                self.sleep.note_error(job_id)
+                tgt.sleep.note_error(job_id)
         return res
 
     def egress_check(self, body: dict) -> dict:
@@ -173,24 +208,52 @@ class MemoryService:
         return {"stop": stop}
 
     def job_heartbeat(self, job_id: str) -> dict:
-        return {"ok": self.db.write(lambda c: jobstore.heartbeat(c, job_id, "worker"))}
+        return {"ok": self._for_job(job_id).db.write(lambda c: jobstore.heartbeat(c, job_id, "worker"))}
 
     # ------------------------------------------------------------------ auth
     def authenticate(self, token: str) -> Client | None:
         return self.registry.authenticate(token)
 
     # ------------------------------------------------------------------ streams & events (thin)
+    def _for_ns(self, ns: str):
+        """The service that stores a namespace: the vault stack for `buddy` (423 when locked), else this one."""
+        return self.vault.require() if auth.privacy_for_namespace(ns or "") == "private" else self
+
+    def _for_stream(self, stream_id: str):
+        return self.vault.require() if str(stream_id or "").startswith("sb_") else self
+
     def open_stream(self, client, req):
-        return self.ingest.open_stream(client, req)
+        return self._for_ns(req.get("namespace") or "").ingest.open_stream(client, req)
 
     def close_stream(self, client, stream_id, status="closed"):
-        return self.ingest.close_stream(client, stream_id, status)
+        return self._for_stream(stream_id).ingest.close_stream(client, stream_id, status)
 
     def get_stream(self, client, stream_id):
-        return self.ingest.get_stream(client, stream_id)
+        return self._for_stream(stream_id).ingest.get_stream(client, stream_id)
 
     def log_events(self, client, body):
-        return self.ingest.ingest(client, body)
+        events = body["events"] if isinstance(body, dict) and "events" in body else None
+        if events is None:
+            ev = body if isinstance(body, dict) else {}
+            target = self._for_stream(ev["stream_id"]) if ev.get("stream_id") else self._for_ns((ev.get("stream") or {}).get("namespace") or "")
+            return target.ingest.ingest(client, body)
+        if not isinstance(events, list) or not events:
+            return self.ingest.ingest(client, body)               # let the ingest service produce the validation error
+        groups: dict[bool, list[tuple[int, dict]]] = {False: [], True: []}
+        for i, ev in enumerate(events):
+            ev = ev if isinstance(ev, dict) else {}
+            to_vault = (str(ev.get("stream_id") or "").startswith("sb_")
+                        or (not ev.get("stream_id") and auth.privacy_for_namespace((ev.get("stream") or {}).get("namespace") or "") == "private"))
+            groups[to_vault].append((i, ev))
+        out: list = [None] * len(events)
+        for to_vault, items in groups.items():
+            if not items:
+                continue
+            target = self.vault.require() if to_vault else self
+            res = target.ingest.ingest(client, {"events": [e for _, e in items]})
+            for (i, _), r in zip(items, res["results"]):
+                out[i] = r
+        return {"results": out}
 
     # ------------------------------------------------------------------ tasks
     def create_task(self, client: Client, body: dict) -> dict:
@@ -375,15 +438,44 @@ class MemoryService:
         if not q.strip():
             raise invalid("query is required")
         scopes = client.narrow(body.get("scopes"))
-        out = self.retriever.search(query=q, scopes=scopes, intent="recall", budget=body.get("budget"),
-                                    types=body.get("types"), subtypes=body.get("subtypes"),
-                                    time_range=body.get("time_range"), include_cold=bool(body.get("include_cold")),
-                                    historical=body.get("historical"), client_id=client.client_id)
+        vault_scopes = [s for s in scopes if s == "buddy" or s.startswith("buddy/")]
+        main_scopes = [s for s in scopes if s not in vault_scopes]
+        kw = dict(query=q, intent="recall", budget=body.get("budget"), types=body.get("types"),
+                  subtypes=body.get("subtypes"), time_range=body.get("time_range"),
+                  include_cold=bool(body.get("include_cold")), historical=body.get("historical"), client_id=client.client_id)
+        if vault_scopes:
+            vs = self.vault.require()                       # 423 when locked: the caller asked for buddy memory explicitly
+            vres = vs.retriever.search(scopes=vault_scopes, buddy=True, **kw)
+            if not main_scopes:
+                out = vres
+            else:
+                mres = self.retriever.search(scopes=main_scopes, buddy=True, **kw)
+                out = self._merge_recall(vres, mres, body.get("budget"))
+        else:
+            out = self.retriever.search(scopes=scopes, **kw)
         out["items"] = [i for i in out["items"] if client.can_read(i["namespace"])]  # defence in depth
         ms = (timeutil.now() - t0).total_seconds() * 1000
         self.metrics.record("recall", ms)
         out["timing_ms"]["total"] = round(ms, 1)
         return out
+
+    @staticmethod
+    def _merge_recall(a: dict, b: dict, budget: int | None) -> dict:
+        """Two stores answered the same question: interleave by score; the packet is rebuilt from the merged items."""
+        from memfab import tokens
+        items = sorted(a["items"] + b["items"], key=lambda i: -i["score"])
+        cap, used, kept = budget or 1500, 0, []
+        for it in items:
+            line = f"- {it['text']}"
+            cost = tokens.count(line) + 1
+            if used + cost > cap:
+                break
+            kept.append(it)
+            used += cost
+        return {"packet_text": "[PERSONAL]\n" + "\n".join(f"- {i['text']} (m:{i['mem_id'][-4:]})" for i in kept),
+                "items": kept, "candidates": a.get("candidates", 0) + b.get("candidates", 0), "info": {"merged": True},
+                "understanding": a.get("understanding") or b.get("understanding"),
+                "timing_ms": {k: round(a["timing_ms"].get(k, 0) + b["timing_ms"].get(k, 0), 1) for k in a["timing_ms"]}}
 
     def raw_recall(self, client: Client, body: dict) -> dict:
         """Phase 1 behaviour (events only), kept for diagnostics and as a fallback."""
@@ -395,6 +487,9 @@ class MemoryService:
         if depth not in ("item", "versions", "raw"):
             raise invalid("depth must be item|versions|raw")
         if not ident.startswith(("ev:", "ev_")):
+            home = self._for_mem(ident)
+            if home is not self:
+                return home.expand(client, ident, depth)
             mems = [r for r in M.resolve_id(self.db.read(), ident) if client.can_read(r["namespace"])]
             evs = []
             if not ident.startswith(("mem_", "m:")):
@@ -504,14 +599,55 @@ class MemoryService:
                 "streams": [{**dict(s), "gist": gists.get(s["stream_id"])} for s in streams]}
 
     # ------------------------------------------------------------------ explicit memory operations
+    def _for_mem(self, ident: str):
+        """The store that holds a memory item: this one, or the vault when the id is only found there."""
+        if M.resolve_id(self.db.read(), ident):
+            return self
+        vs = self.vault.stack
+        if vs is not None and M.resolve_id(vs.db.read(), ident):
+            return vs
+        return self
+
     def remember(self, client: Client, body: dict) -> dict:
-        return self.memops.remember(client, body)
+        tgt = self._for_ns(body.get("namespace") or "")
+        if tgt is self:
+            return self.memops.remember(client, body)
+        share = bool(body.get("share_to_life"))
+        out = tgt.memops.remember(client, {**body, "share_to_life": False})
+        if share:                                   # a buddy item the owner chose to share: an S0 copy in `life`, nothing else
+            life = self.memops.remember(client, {**body, "namespace": "life", "share_to_life": False})
+            out["life_copy"] = life["mem_id"]
+        return out
 
     def correct(self, client: Client, ident: str, body: dict) -> dict:
-        return self.memops.correct(client, ident, body)
+        return self._for_mem(ident).memops.correct(client, ident, body)
+
+    def pin(self, client: Client, ident: str, pinned: bool) -> dict:
+        return self._for_mem(ident).memops.pin(client, ident, pinned)
+
+    def suppress(self, client: Client, ident: str, suppressed: bool) -> dict:
+        return self._for_mem(ident).memops.suppress(client, ident, suppressed)
+
+    def closure(self, client: Client, ident: str, status: str) -> dict:
+        return self._for_mem(ident).memops.closure(client, ident, status)
 
     def feedback(self, client: Client, body: dict) -> dict:
-        return self.memops.feedback(client, body)
+        vs = self.vault.stack
+        used, men = list(body.get("used") or []), list(body.get("mentioned") or [])
+        if vs is None:
+            return self.memops.feedback(client, body)
+        parts = {"main": {"used": [], "mentioned": []}, "vault": {"used": [], "mentioned": []}}
+        for key, ids_ in (("used", used), ("mentioned", men)):
+            for i in ids_:
+                parts["main" if self._for_mem(i) is self else "vault"][key].append(i)
+        res = {"ok": True, "used": 0, "mentioned": 0, "intent": body.get("intent") or "recall"}
+        for name, tgt in (("main", self), ("vault", vs)):
+            if parts[name]["used"] or parts[name]["mentioned"]:
+                r = tgt.memops.feedback(client, {**body, **parts[name]})
+                res["used"] += r["used"]
+                res["mentioned"] += r["mentioned"]
+        self.buddy.note_mentions(body.get("session_id"), men)
+        return res
 
     # ------------------------------------------------------------------ blocks
     def get_blocks(self, client: Client, scope: str | None = None) -> list[dict]:
@@ -538,7 +674,7 @@ class MemoryService:
     def health(self) -> dict:
         backlog = self.db.query_one("SELECT COALESCE(SUM(unobserved_tokens),0) t FROM stream WHERE status='open'")["t"]
         st = self.scheduler.state
-        return {"ok": True, "version": __version__, "vault": "not_initialised", "worker": st["worker"],
+        return {"ok": True, "version": __version__, "vault": self.vault.state(), "worker": st["worker"],
                 "backlog_tokens": backlog, "gear_available": [0] + st["gears"], "mode": self.paths.mode,
                 "embedder": self.embedder.model_id, "embed_pending": self.embed.pending_count(),
                 "jobs": jobstore.counts(self.db.read()), "core": st["core"], "gear2": st["gear2"]}

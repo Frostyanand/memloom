@@ -156,7 +156,24 @@ class Closure(_M):
     closure_status: str
 
 
+class BuddyTurn(_M):
+    text: str = ""
+    session_id: str | None = None
+    budget: int | None = None
+    include_cold: bool = False
+
+
+class BuddyPrefetch(_M):
+    partial_text: str = ""
+    session_id: str | None = None
+
+
+class VaultInit(_M):
+    recovery_passphrase: str
+
+
 class Feedback(_M):
+    session_id: str | None = None
     intent: str = "recall"
     used: list[str] = []
     mentioned: list[str] = []

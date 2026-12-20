@@ -158,6 +158,10 @@ class Scheduler:
         svc, cfg, now = self.svc, self.svc.cfg, self.clock()
         svc.db.write(jobs.expire_leases)
         svc.db.write(lambda c: triggers.idle_sweep(c, cfg))
+        vs = svc.vault.stack if getattr(svc, "vault", None) is not None else None
+        if vs is not None:                                     # the buddy's own queue lives inside the encrypted vault
+            vs.db.write(jobs.expire_leases)
+            vs.db.write(lambda c: triggers.idle_sweep(c, cfg))
         snap = None
         try:
             snap = self.snapshot()
@@ -192,6 +196,8 @@ class Scheduler:
         if snap is not None and snap.in_night and now - self._night_enq_at > 600:
             self._night_enq_at = now
             svc.db.write(lambda c: triggers.nightly_upgrades(c, cfg))
+            if vs is not None:
+                vs.db.write(lambda c: triggers.nightly_upgrades(c, cfg))
 
         # ---- the nightly sleep run: start inside the night window, then advance it every tick (plan 16.1)
         try:

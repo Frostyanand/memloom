@@ -119,7 +119,7 @@ def looks_like_question(text: str) -> bool:
 
 
 def understand(conn: sqlite3.Connection, text: str, scopes: list[str], *, gaz: Gazetteer, now, tz="auto",
-               personal: bool = False, embedder=None, emotion=None, buddy: bool = False) -> Understanding:
+               personal: bool = False, embedder=None, emotion=None, buddy: bool = False, qvec=None) -> Understanding:
     u = Understanding(text=text)
     u.is_question = looks_like_question(text)
     u.entities = gaz.match(conn, scopes, text)
@@ -128,7 +128,8 @@ def understand(conn: sqlite3.Connection, text: str, scopes: list[str], *, gaz: G
     u.historical = bool(HISTORICAL_RX.search(text)) or bool(
         u.time_range and u.time_range.end and u.time_range.end < timeutil.local_date(now, tz))
     if personal and emotion is not None and embedder is not None:
-        u.emotion = emotion.classify(embedder.embed([text], "query")[0], min_cos=0.35 if embedder.semantic else 0.25)
+        u.emotion = emotion.classify(qvec if qvec is not None else embedder.embed([text], "query")[0],
+                                     min_cos=0.35 if embedder.semantic else 0.25)
     u.facets = [Facet("F1", text)]
     if buddy or not u.is_question:
         for eid, name in u.entities:

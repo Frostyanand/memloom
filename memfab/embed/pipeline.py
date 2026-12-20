@@ -36,9 +36,9 @@ def restates(dup: str, canon: str) -> bool:
 
 
 class EmbedPipeline:
-    def __init__(self, db, embedder: Embedder):
+    def __init__(self, db, embedder: Embedder, index=None):
         self.db, self.embedder = db, embedder
-        self.index = SqliteVecIndex(embedder.dim)
+        self.index = index if index is not None else SqliteVecIndex(embedder.dim)
         self._tomb_vecs: dict[str, np.ndarray] = {}
         self._lock = threading.Lock()
         self.ensure_model()
@@ -124,9 +124,9 @@ class EmbedPipeline:
         row = conn.execute("SELECT rowid AS rid FROM memory WHERE mem_id=?", (mem_id,)).fetchone()
         if row is None:
             return None
-        v = conn.execute("SELECT embedding FROM memory_vec WHERE mem_rowid=?", (row["rid"],)).fetchone()
+        v = self.index.get(conn, row["rid"])
         if v is not None:
-            return np.frombuffer(v["embedding"], dtype=np.float32)
+            return v
         c = conn.execute("SELECT vec FROM memory_vec_cold WHERE mem_id=?", (mem_id,)).fetchone()
         return np.frombuffer(c["vec"], dtype=np.float32) if c else None
 
