@@ -225,13 +225,21 @@ class IngestService:
         role = ev["role"]
         if st["incognito"]:
             return {"status": "discarded", "stored": False}
-        idem = ev.get("idem_key")
+        meta = dict(ev.get("meta") or {})
+        from_asm = bool(ev.pop("_from_assembler", False))
+        if from_asm:
+            import hashlib
+            mid = str(meta.get("message_id") or "")
+            sig_src = (ev.get("content", "") + "\0" + (ev.get("ts") or "")).encode("utf-8")
+            sig = hashlib.sha256(sig_src).hexdigest()[:12]
+            idem = f"delta:{mid}:{sig}"
+        else:
+            idem = ev.get("idem_key")
         if idem:
             dup = conn.execute("SELECT event_id, seq FROM event_index WHERE stream_id=? AND idem_key=?",
                                (stream_id, idem)).fetchone()
             if dup:
                 return {"event_id": dup["event_id"], "seq": dup["seq"], "status": "duplicate"}
-        meta = dict(ev.get("meta") or {})
         if kind == "text_delta":
             mid = str(meta.get("message_id") or "")
             if not mid:

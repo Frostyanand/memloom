@@ -29,7 +29,7 @@ class MemOps:
         return bool(client.user_facing)
 
     # ------------------------------------------------------------------ remember
-    def remember(self, client, body: dict) -> dict:
+    def remember(self, client, body: dict, *, bridged_from: str | None = None) -> dict:
         ns = body.get("namespace") or ""
         sub = body.get("subtype") or ""
         text = (body.get("text") or "").strip()
@@ -76,7 +76,7 @@ class MemOps:
                     pairs.append((eid, e.get("role", "mention")))
             mid = M.insert_item(conn, namespace=ns, type=SUBTYPE_TYPE[sub], subtype=sub, text=text, verbatim=verb,
                                 importance=importance, trust=trust, privacy=privacy, source_module=client.client_id,
-                                extractor=extractor, confidence=0.9 if trust == "S0" else 0.7, status="active",
+                                extractor=extractor, bridged_from=bridged_from, confidence=0.9 if trust == "S0" else 0.7, status="active",
                                 entities=pairs, tag_names=body.get("tags") or [], task_id=body.get("task_id"),
                                 project_id=body.get("project_id"), cues=body.get("cues") or [], sensitivity=body.get("sensitivity", "normal"),
                                 closure_status=body.get("closure_status"))

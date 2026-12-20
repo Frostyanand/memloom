@@ -44,8 +44,15 @@ def _scrub_blocks(conn: sqlite3.Connection, texts: list[str] | None = None, line
     return sorted(set(removed))
 
 
-def collect(conn: sqlite3.Connection, mem_id: str, cascade: bool) -> list[str]:
-    """The item plus (with cascade) its whole supersession chain and every bridged copy/original of any of them."""
+def collect(conn: sqlite3.Connection, mem_id: str, cascade: bool, *,
+            other_conn: sqlite3.Connection | None = None,
+            follow_upstream_across: bool = True) -> list[str]:
+    """The item plus (with cascade) its whole supersession chain and every bridged copy/original of any of them.
+
+    When `other_conn` is provided, cross-store `bridged_from` links are also followed:
+    - forward (`other.bridged_from IN frontier`) is always followed when `cascade=True`.
+    - upstream (`self.bridged_from` found in `other_conn`) is followed only when `follow_upstream_across=True`.
+    """
     if not M.get(conn, mem_id):
         return []
     found = {r["mem_id"] for r in M.chain(conn, mem_id, limit=500)} if cascade else {mem_id}
@@ -54,25 +61,42 @@ def collect(conn: sqlite3.Connection, mem_id: str, cascade: bool) -> list[str]:
         frontier = set(found)
         while frontier:
             q = _in(len(frontier))
-            more = {r[0] for r in conn.execute(f"SELECT mem_id FROM memory WHERE bridged_from IN ({q})", tuple(frontier))}
-            more |= {r[0] for r in conn.execute(f"SELECT bridged_from FROM memory WHERE mem_id IN ({q}) AND bridged_from IS NOT NULL",
-                                                tuple(frontier))}
+            params = tuple(frontier)
+            more = {r[0] for r in conn.execute(f"SELECT mem_id FROM memory WHERE bridged_from IN ({q})", params)}
+            home_up = {r[0] for r in conn.execute(
+                f"SELECT bridged_from FROM memory WHERE mem_id IN ({q}) AND bridged_from IS NOT NULL", params)}
+            if home_up:
+                uq = _in(len(home_up))
+                more |= {r[0] for r in conn.execute(f"SELECT mem_id FROM memory WHERE mem_id IN ({uq})", tuple(home_up))}
+            if other_conn is not None:
+                more |= {r[0] for r in other_conn.execute(f"SELECT mem_id FROM memory WHERE bridged_from IN ({q})", params)}
+                if follow_upstream_across and home_up:
+                    uq = _in(len(home_up))
+                    more |= {r[0] for r in other_conn.execute(f"SELECT mem_id FROM memory WHERE mem_id IN ({uq})", tuple(home_up))}
+                # Expand chains/bridges inside other_conn too for any newly discovered cross-store items
+                other_hits = {r[0] for r in other_conn.execute(f"SELECT mem_id FROM memory WHERE mem_id IN ({_in(len(more))})", tuple(more))} if more else set()
+                for om in other_hits - found:
+                    more |= {r["mem_id"] for r in M.chain(other_conn, om, limit=500)}
             frontier = more - found
             found |= more
     return sorted(found)
 
 
-def erase_in_store(store, mem_id: str, *, cascade: bool = True, who: str = "owner") -> dict:
-    """Erase one item from `store` (the main service or the vault stack). Returns counts, never text."""
+def _erase_ids_in_store(store, mids_in_store: list[str], *, who: str = "owner") -> dict:
+    """Erase an explicit list of `mem_id`s from `store` (already collected). Writes its own erase log & vacuums."""
     db = store.db
     state: dict = {}
 
     def _w(conn):
-        mids = collect(conn, mem_id, cascade)
+        mids = sorted(set(mids_in_store))
         if not mids:
-            raise not_found("memory item", id=mem_id)
+            return None
         q = _in(len(mids))
         rows = conn.execute(f"SELECT mem_id, rowid AS rid, namespace, text, text_hash, tier FROM memory WHERE mem_id IN ({q})", mids).fetchall()
+        if not rows:
+            return None
+        mids = sorted(r["mem_id"] for r in rows)
+        q = _in(len(mids))
         hashes = [(r["mem_id"], r["namespace"], r["text_hash"] or M.text_hash(r["text"])) for r in rows]
         events = sorted({r[0] for r in conn.execute(f"SELECT event_id FROM provenance WHERE mem_id IN ({q})", mids)})
         # summaries citing any erased item are rebuilt from items next night: drop them now
@@ -98,7 +122,7 @@ def erase_in_store(store, mem_id: str, *, cascade: bool = True, who: str = "owne
         line_hashes = _scrub_blocks(conn, [r["text"] for r in rows])
         conn.execute(f"DELETE FROM memory WHERE mem_id IN ({q})", mids)
         # ---- evidence: events cited by the erased items (and by nobody else is not required: the text is the point)
-        spans, blobs, stream_paths = [], [], {}
+        spans, blobs = [], []
         for eid in events:
             e = conn.execute("SELECT stream_id, raw_offset, raw_length, blob_ref FROM event_index WHERE event_id=?", (eid,)).fetchone()
             if e is None:
@@ -141,6 +165,8 @@ def erase_in_store(store, mem_id: str, *, cascade: bool = True, who: str = "owne
         return None
 
     db.write(_w)
+    if not state:
+        return {"erased": [], "raw_spans_erased": 0, "events_erased": 0, "summaries_dropped": 0}
     # ---- raw files and blobs (outside the transaction; offsets stay valid)
     by_file: dict[str, list] = {}
     for rel, off, ln, eid in state["spans"]:
@@ -159,6 +185,31 @@ def erase_in_store(store, mem_id: str, *, cascade: bool = True, who: str = "owne
     store.erase_cleanup(state["mids"]) if hasattr(store, "erase_cleanup") else None
     return {"erased": state["mids"], "raw_spans_erased": blanked, "events_erased": len(state["events"]),
             "summaries_dropped": state["summaries"]}
+
+
+def erase_in_store(store, mem_id: str, *, cascade: bool = True, who: str = "owner",
+                   other_store=None, follow_upstream_across: bool = True) -> dict:
+    """Erase one item from `store` (and cascaded cross-store `bridged_from` matches in `other_store`). Returns counts, never text."""
+    home_conn = store.db.read()
+    other_conn = other_store.db.read() if (other_store is not None and cascade) else None
+    all_ids = collect(home_conn, mem_id, cascade, other_conn=other_conn, follow_upstream_across=follow_upstream_across)
+    if not all_ids:
+        raise not_found("memory item", id=mem_id)
+    q = _in(len(all_ids))
+    home_ids = [r[0] for r in home_conn.execute(f"SELECT mem_id FROM memory WHERE mem_id IN ({q})", all_ids)]
+    other_ids = (
+        [r[0] for r in other_conn.execute(f"SELECT mem_id FROM memory WHERE mem_id IN ({q})", all_ids)]
+        if other_conn is not None else []
+    )
+    res = _erase_ids_in_store(store, home_ids, who=who)
+    if other_store is not None and other_ids:
+        ores = _erase_ids_in_store(other_store, other_ids, who=who)
+        res["erased"] = sorted(set(res["erased"]) | set(ores["erased"]))
+        res["raw_spans_erased"] += ores["raw_spans_erased"]
+        res["events_erased"] += ores["events_erased"]
+        res["summaries_dropped"] += ores["summaries_dropped"]
+        res["other_erased"] = ores["erased"]
+    return res
 
 
 def _append_log_file(workspace: Path, entry: dict, vault: bool = False) -> None:

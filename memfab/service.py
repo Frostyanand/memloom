@@ -645,19 +645,38 @@ class MemoryService:
         if tgt is self:
             return self.memops.remember(client, body)
         share = bool(body.get("share_to_life"))
+        if share:
+            # Check life write/share permission BEFORE writing to the vault so a 403 never leaves a partial commit.
+            user_origin = body.get("origin") == "user" and client.user_facing
+            if not (client.can_write("life") or (client.can_share("life") and user_origin)):
+                raise scope_denied("this client may not write to 'life'", namespace="life")
         out = tgt.memops.remember(client, {**body, "share_to_life": False})
-        if share:                                   # a buddy item the owner chose to share: an S0 copy in `life`, nothing else
-            life = self.memops.remember(client, {**body, "namespace": "life", "share_to_life": False})
+        if share:                                   # a buddy item the owner chose to share: an S0 copy in `life`, linked via bridged_from
+            life = self.memops.remember(client, {**body, "namespace": "life", "share_to_life": False},
+                                        bridged_from=out["mem_id"])
             out["life_copy"] = life["mem_id"]
         return out
 
     def erase(self, client: Client, ident: str, cascade: bool = True) -> dict:
-        """The only true deletion (plan 22.5). Owner / admin only; works on both stores."""
+        """The only true deletion (plan 22.5). Owner / admin only; works on both stores.
+
+        Cross-store cascade policy for buddy <-> life bridged items:
+        - Erasing the private original in `vault` cascades FORWARD to erase its shared `life` copy in `main`
+          (and anything derived from it there).
+        - Erasing a shared `life` copy in `main` does NOT erase the private original in `vault`: revoking
+          sharing from the wider store must not silently destroy the user's private companion memory.
+        """
         if not (client.user_facing and client.can_admin):
             raise scope_denied("erase is for the owner (UI/admin) only")
         from memfab import erase as erasemod
         home = self._for_mem(ident)
-        res = erasemod.erase_in_store(home, ident, cascade=cascade, who=client.client_id)
+        vs = self.vault.stack
+        if home is self:
+            other, follow_up = vs, False
+        else:
+            other, follow_up = self, False  # vault original -> main copies via bridged_from IN frontier (forward)
+        res = erasemod.erase_in_store(home, ident, cascade=cascade, who=client.client_id,
+                                      other_store=other, follow_upstream_across=follow_up)
         self.buddy.invalidate()
         self.bus.publish({"type": "memory_erased", "count": len(res["erased"])})
         return res
