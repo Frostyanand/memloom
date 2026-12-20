@@ -19,10 +19,10 @@ from memfab.sleep.guards import RunCtx
 from memfab.store import jobs as jobstore
 
 log = logging.getLogger("memfab.sleep")
-JOBS = ("backlog", "upgrade", "fidelity", "dedupe", "conflicts", "corroborate", "reflect", "summaries",
+JOBS = ("backlog", "upgrade", "fidelity", "dedupe", "conflicts", "corroborate", "reflect", "summaries", "buddy_model",
         "precompute", "tags", "tiers", "views", "backup")
 MODEL_JOBS = tuple(U.PLANNERS)
-CODE_JOBS = ("precompute", "tags", "tiers", "views", "backup")
+CODE_JOBS = ("buddy_model", "precompute", "tags", "tiers", "views", "backup")
 KINDS = tuple(f"sleep_{j}" for j in MODEL_JOBS)
 UNIT_PRIORITY = 5
 
@@ -146,6 +146,14 @@ class SleepEngine:
             return codejobs.run(job, self.svc, conn, ctx)
 
         try:
+            if job == "buddy_model":                    # the buddy's memory lives in the vault: only when it is unlocked
+                vs = self.svc.vault.stack
+                if vs is None:
+                    res = {"skipped": "vault_locked"}
+                else:
+                    res = vs.db.write(lambda conn: codejobs.run(job, vs, conn, ctx))
+                st["units"][job] = res
+                return self._job_done(st, job)
             res = self.svc.db.write(_w)
             if job in codejobs.POST:                    # work that cannot run inside the writer transaction
                 res = {**res, **codejobs.POST[job](self.svc, st["run_id"])}

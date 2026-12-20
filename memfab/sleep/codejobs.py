@@ -19,6 +19,9 @@ from memfab.store import retention, tags as tagstore
 
 
 def run(job: str, svc, conn, ctx: RunCtx) -> dict:
+    if job == "buddy_model":
+        from memfab.sleep import buddy_job
+        return buddy_job.run(svc, conn, ctx)
     return {"precompute": precompute, "tags": tags, "tiers": tiers, "views": views, "backup": backup}[job](svc, conn, ctx)
 
 
