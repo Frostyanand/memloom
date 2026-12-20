@@ -63,8 +63,11 @@ class CoreClient:
     def leases(self) -> list[dict]:
         return self._call("GET", "/v1/leases").get("leases", [])
 
-    def services(self) -> list[dict]:
-        return self._call("GET", "/v1/services", timeout=30).get("services", [])
+    def services(self, *, live_probe: bool = False) -> list[dict]:
+        """Use `?probe=0` (cached service state) by default so idle/active_requests checks return in milliseconds
+        instead of blocking ~4-5 s behind Core's live health probes (NFR-08)."""
+        path = "/v1/services" if live_probe else "/v1/services?probe=0"
+        return self._call("GET", path, timeout=5 if not live_probe else 30).get("services", [])
 
     def p0_active(self) -> bool:
         return any(l.get("protected_p0") for l in self.leases())

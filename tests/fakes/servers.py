@@ -119,7 +119,7 @@ class FakeCore(_Base):
             return 200, {"ok": True, "leases": leases}
         if path == "/v1/system/hardware":
             return 200, {"free_ram_mb": 4000, "total_ram_mb": 16000, "free_vram_mb": self.free_vram_mb}
-        if path == "/v1/services":
+        if path.split("?", 1)[0] == "/v1/services":
             return 200, {"ok": True, "services": [{"module": m, "active_requests": n} for m, n in self.active_requests.items()]}
         if path == "/v1/runtime/acquire":
             if self.busy_on_acquire:
