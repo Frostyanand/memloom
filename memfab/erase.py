@@ -166,9 +166,31 @@ def _append_log_file(workspace: Path, entry: dict, vault: bool = False) -> None:
         f.write(json.dumps(entry) + "\n")
 
 
+def load_log_file(path: Path) -> list[dict]:
+    """Read a hash-only erase log (`erase.log.jsonl` or `erase.vault.log.jsonl`). Missing file -> []."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    entries: list[dict] = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        entries.append(json.loads(s))
+    return entries
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
 def reapply_log(conn: sqlite3.Connection, log: list[dict]) -> int:
     """Re-apply a (hash-only) erase log to a database restored from an older backup. Returns items removed."""
     n = 0
+    has_raw = _has_table(conn, "raw_event")
+    has_turn_vec = _has_table(conn, "turn_vec")
+    has_vault_vec = _has_table(conn, "vault_vec")
+    has_mem_vec = _has_table(conn, "memory_vec")
     lh = {h for e in log for h in e.get("line_hashes", [])}
     if lh:
         _scrub_blocks(conn, None, lh)
@@ -177,43 +199,54 @@ def reapply_log(conn: sqlite3.Connection, log: list[dict]) -> int:
             conn.execute(f"UPDATE tombstone SET rejected_text=?, slot_key=NULL WHERE rejected_hash IN ({_in(len(e['hashes']))})",
                          [TOMB_TEXT, *e["hashes"]])
         mids = [m for m in e["mem_ids"] if conn.execute("SELECT 1 FROM memory WHERE mem_id=?", (m,)).fetchone()]
-        if not mids:
-            continue
-        q = _in(len(mids))
-        rids = [r[0] for r in conn.execute(f"SELECT rowid FROM memory WHERE mem_id IN ({q})", mids)]
-        conn.execute(f"DELETE FROM memory_fts WHERE mem_id IN ({q})", mids)
-        for tbl in ("embedding_meta", "memory_vec_cold", "mem_entity", "mem_tag", "access_log", "provenance"):
-            conn.execute(f"DELETE FROM {tbl} WHERE mem_id IN ({q})", mids)
-        conn.execute(f"DELETE FROM edge WHERE source_mem_id IN ({q})", mids)
-        conn.execute(f"UPDATE memory SET superseded_by=NULL WHERE superseded_by IN ({q})", mids)
-        for r in conn.execute("SELECT sum_id, child_ids_json FROM summary").fetchall():
-            if set(json.loads(r["child_ids_json"])) & set(mids):
-                conn.execute("DELETE FROM summary WHERE sum_id=?", (r["sum_id"],))
-        conn.execute("DELETE FROM review_item WHERE " + " OR ".join(["ref_ids_json LIKE ?"] * len(mids)), [f'%"{m}"%' for m in mids])
-        conn.execute("DELETE FROM change_log WHERE " + " OR ".join(["row_key LIKE ? OR before_json LIKE ? OR after_json LIKE ?"] * len(mids)),
-                     [x for m in mids for x in (f"%{m}%",) * 3])
-        conn.execute(f"DELETE FROM memory WHERE mem_id IN ({q})", mids)
-        for eid in e["event_ids"]:
+        if mids:
+            q = _in(len(mids))
+            rids = [r[0] for r in conn.execute(f"SELECT rowid FROM memory WHERE mem_id IN ({q})", mids)]
+            conn.execute(f"DELETE FROM memory_fts WHERE mem_id IN ({q})", mids)
+            for tbl in ("embedding_meta", "memory_vec_cold", "mem_entity", "mem_tag", "access_log", "provenance"):
+                conn.execute(f"DELETE FROM {tbl} WHERE mem_id IN ({q})", mids)
+            conn.execute(f"DELETE FROM edge WHERE source_mem_id IN ({q})", mids)
+            conn.execute(f"UPDATE task_item SET mem_id=NULL WHERE mem_id IN ({q})", mids)
+            conn.execute(f"UPDATE memory SET superseded_by=NULL WHERE superseded_by IN ({q})", mids)
+            for r in conn.execute("SELECT sum_id, child_ids_json FROM summary").fetchall():
+                if set(json.loads(r["child_ids_json"])) & set(mids):
+                    conn.execute("DELETE FROM summary WHERE sum_id=?", (r["sum_id"],))
+            conn.execute("DELETE FROM review_item WHERE " + " OR ".join(["ref_ids_json LIKE ?"] * len(mids)), [f'%"{m}"%' for m in mids])
+            conn.execute("DELETE FROM change_log WHERE " + " OR ".join(["row_key LIKE ? OR before_json LIKE ? OR after_json LIKE ?"] * len(mids)),
+                         [x for m in mids for x in (f"%{m}%",) * 3])
+            conn.execute(f"DELETE FROM memory WHERE mem_id IN ({q})", mids)
+            n += len(mids)
+            for rid in rids:
+                if has_mem_vec:
+                    try:
+                        conn.execute("DELETE FROM memory_vec WHERE mem_rowid=?", (rid,))
+                    except Exception:    # noqa: BLE001
+                        pass
+                if has_vault_vec:
+                    conn.execute("DELETE FROM vault_vec WHERE mem_rowid=?", (rid,))
+        for eid in e.get("event_ids", []):
             conn.execute("DELETE FROM event_fts WHERE event_id=?", (eid,))
             conn.execute("DELETE FROM event_index WHERE event_id=?", (eid,))
-        n += len(mids)
-        for rid in rids:
-            try:
-                conn.execute("DELETE FROM memory_vec WHERE mem_rowid=?", (rid,))
-            except Exception:    # noqa: BLE001
-                pass
+            if has_raw:
+                conn.execute("DELETE FROM raw_event WHERE event_id=?", (eid,))
+            if has_turn_vec:
+                conn.execute("DELETE FROM turn_vec WHERE event_id=?", (eid,))
     for fts in ("memory_fts", "event_fts"):
         conn.execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
     return n
 
 
-def restore_backup(backup: Path, dest: Path, log: list[dict]) -> dict:
-    """Copy a backup to `dest` and re-apply the erase log, then VACUUM so nothing erased survives in free pages."""
+def restore_backup(backup: Path, dest: Path, log: list[dict], *, key_hex: str | None = None) -> dict:
+    """Copy a backup to `dest` and re-apply the erase log, then VACUUM so nothing erased survives in free pages.
+    Pass `key_hex` (64 hex chars) when restoring an encrypted buddy vault backup."""
     import shutil
     from memfab.store.db import connect
 
+    backup = Path(backup)
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(backup, dest)
-    conn = connect(dest, load_vec=True)
+    conn = connect(dest, load_vec=(key_hex is None), key=key_hex)
     try:
         conn.execute("BEGIN")
         n = reapply_log(conn, log)
@@ -221,4 +254,4 @@ def restore_backup(backup: Path, dest: Path, log: list[dict]) -> dict:
         conn.execute("VACUUM")
     finally:
         conn.close()
-    return {"restored": str(dest), "items_removed": n}
+    return {"restored": str(dest), "items_removed": n, "log_entries": len(log), "encrypted": key_hex is not None}

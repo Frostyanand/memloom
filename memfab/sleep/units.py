@@ -333,8 +333,8 @@ def plan_fidelity(svc, conn, run_id: str, cap: int) -> list[Unit]:
               if int(_h(r["mem_id"], day), 16) % 1000 < int(pct * 10)]
     rows = rows + sample
     out: list[Unit] = []
-    for i in range(0, len(rows), 50):
-        chunk = rows[i:i + 50]
+    for i in range(0, len(rows), 10):
+        chunk = rows[i:i + 10]
         key = _h(day, *sorted(r["mem_id"] for r in chunk))
         if seen(conn, "fidelity", key):
             continue
@@ -345,11 +345,11 @@ def plan_fidelity(svc, conn, run_id: str, cap: int) -> list[Unit]:
             ev = [e["event_id"] for e in conn.execute("SELECT event_id FROM provenance WHERE mem_id=? ORDER BY event_id LIMIT 2",
                                                        (r["mem_id"],))]
             quotes = " | ".join((svc.raw_text(e) or "")[:300].replace("\n", " ") for e in ev) or "(no evidence stored)"
-            parts.append(f"{short}: STATEMENT: {r['text'][:300]}\n   EVENTS: {quotes}")
+            parts.append(f'<item id="{short}">\nSTATEMENT: {r["text"][:300]}\nEVENTS: {quotes}\n</item>')
         sysmsg = (PROMPTS / "fidelity.md").read_text(encoding="utf-8").strip()
         out.append(Unit(job="fidelity", key=key, namespace=chunk[0]["namespace"], privacy=_privacy(chunk),
                         mem_ids=[r["mem_id"] for r in chunk], idm=idm, allowed=("verdict",), schema=fidelity_schema(),
-                        messages=[{"role": "system", "content": sysmsg}, {"role": "user", "content": "\n".join(parts)}]))
+                        messages=[{"role": "system", "content": sysmsg}, {"role": "user", "content": "\n\n".join(parts)}]))
         if len(out) >= cap:
             break
     return out

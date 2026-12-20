@@ -260,3 +260,54 @@ in `tests/integration/test_ui.py` (16 tests). Not clicked by hand in the browser
 save (covered by the API tests only; the pages render).
 
 **Suite**: full non-live suite **547 passed**, 0 failed (529 before + 18: erase 9, UI control 8, plus one scope test).
+
+---
+
+# Phase 7 standalone hardening & verification (2026-12-20)
+
+Hardware: RTX 4050 6 GB (free), i7-13700HX, 16 GB RAM, Core 11440, `embeddinggemma-300m-q4` (dim 768), `qwen3.5:4b`.
+
+## 7.1 SCALE — 200,000 items / 10-year span (NFR-03, NFR-04, NFR-12)
+Initial run on raw `sqlite-vec` (scalar scan over single coarse `dev` partition, 120K–150K × 768-d float32):
+- `recall`: p50 **364.4 ms**, p95 **475.8 ms**, p99 **683.7 ms** — **FAIL**
+- `context`: p50 **381.6 ms**, p95 **457.5 ms**, p99 **528.3 ms** — **FAIL**
+- Profiling breakdown: `understand` 0.2 ms, `fts` 0.6 ms, `fuse` 0.1 ms, `pack` 0.2 ms, Gemma q4 `embed` 32.5 ms, **`sqlite-vec` 309.1 ms** (vs `np_f32` BLAS matmul 18.3 ms, `vec0 int8` 137.4 ms, single-project `vec0` 4.6 ms).
+
+Fix: added a lazy per-bucket NumPy float32 BLAS search cache in `memfab/embed/index.py` (`SqliteVecIndex`), keeping `memory_vec` in SQLite as the durable source of truth (zero schema change, zero new dependencies).
+
+Re-run (`memfab eval run SCALE --scale 200000 --embedder auto`, report `eval/results/20261220-144724/report.md`):
+| Metric | Value | Gate / note |
+|---|---|---|
+| Items / FTS rows | 200,000 / 200,000 | 2016-12-23 → 2026-12-20 (10 years) |
+| Active / cold 768-d vectors | 150,000 / 50,000 | synthetic around 64 real anchors; **real query embedding** |
+| `recall` p50 / p95 / p99 | **83.6 / 100.8 / 111.6 ms** | PASS (`<= 150 ms`; 4.7× faster; > 80 ms strict no-rerank due to 32 ms embed + 150K matmul + hydration) |
+| `context` p50 / p95 / p99 | **64.7 / 77.7 / 95.5 ms** | PASS (`<= 80 ms`; 5.9× faster) |
+| `memory.db` size (200K) | **840.08 MB** (4,404.4 B/item) | |
+| 1.5M raw turns (zstd projected) | **50.57 MB** | measured compression on 1,000-turn sample |
+| Projected 10-year total | **0.87 GB** | PASS (`< 5.0 GB` NFR-12; 5.7× headroom; blobs tracked separately) |
+| `process_rss_mb` (at 200K) | 1,276.8 MB | float32 cache for 150K × 768-d is ~439 MB; normal 20K–50K scale uses ~60–150 MB |
+| LanceDB switch needed? | **NO** | `SCALE` PASSES on SQLite + cached NumPy BLAS |
+
+## Real Gear-2 `SLEEP` verification with `qwen3.5:4b` (Open Item #3)
+Added `memfab eval run SLEEP --model <tag>` + `sleep_transcript.json` export.
+- **Run 1** (`eval/results/20261220-144855/sleep_transcript.json`): **10/10 valid JSON, 0 bad outputs** (242.7 s incl. `upgrade`). Caught **two real bugs**:
+  1. `plan_fidelity` put 50 items in a flat list, causing `qwen3.5:4b` to misalign `m2`'s `EVENTS:` line with `m3`'s `EVENTS:` (wrongly marking a valid item `"no"`). **Fixed:** wrapped each check in `<item id="mK">...</item>` and lowered batch size 50 → 10 in `memfab/sleep/units.py` and `memfab/prompts/fidelity.md`.
+  2. The eval seed reused a single event for synthetic `CacheService`/`pytest` items; the 4B model correctly caught all 6 mismatches and the 15% invalidation guard aborted & reverted cleanly. **Fixed:** seeded matching real raw events for those items.
+- **Run 2** (`eval/results/20261220-145513/sleep_transcript.json`): **7/7 valid JSON, 0 bad outputs** (27.4 s).
+  - `observe`: correctly returned `noop: true` for already-observed streams; extracted pytest preference (`--tb=short`) verbatim with tags.
+  - `sleep_fidelity`: **0 misalignment** across 12 items; caught the planted Fortran/Mars hallucination; revealed one minor quirk (on synthetic `Argon2` background-worker item, the 4B model used world knowledge to question the event itself) — added explicit rule to `prompts/fidelity.md`.
+  - `sleep_dedupe`: merged both real duplicate pairs cleanly (`dev/beacon` Marshmallow, `dev/saffron` Celery). (Aborted by 15% guard only because 2/9 = 20% > 15% in the tiny 4-project world.)
+- **All remaining 5 jobs probe** (`eval/results/real_sleep_all_jobs.json`): **9/9 valid JSON, 0 bad outputs** (29.8 s).
+  - `sleep_conflicts`: correctly superseded Redis → SQLite (`m1→m2`) and returned `ops: []` for non-conflicting `system_fact` items.
+  - `sleep_corroborate`: correctly emitted `CONFIRM` for the 2-session pytest preference.
+  - `sleep_reflect`: produced accurate, grounded `ENTITY_DESC` for both `Ember` and `Saffron`; caught a **real schema quirk** where `qwen3.5:4b` wrote `"fact_text"` instead of `"text"` for `PROMOTE`.
+  - `sleep_summaries`: produced high-quality grounded project summaries for `dev/ember` and `dev/saffron`; caught a **real schema quirk** where `qwen3.5:4b` wrote `"description"` instead of `"text"` for `SUMMARY`.
+  - **Fixed** in `memfab/sleep/ops.py` (`op_summary` accepts `text` or `description`; `op_promote` accepts `text` or `fact_text`) with regression test in `tests/sleep/test_guards_ops.py`.
+
+## 7.2 `PUB` public benchmark harness & 7.5 CLI/Docs
+- Added `evals/public/runner.py` (LongMemEval-S stratified 100 + LoCoMo loaders, fixed local reader via `--model`, `no_memory` + `shuffled_memory` negative controls, graceful `SKIP` when `evals/public/data/` is empty). Verified with synthetic fixtures (including real Gemma q4 semantic recall on LongMemEval-shaped items).
+- Added `memfab erase restore-backup --backup <file> --dest <file> [--log <jsonl>] [--vault] [--force]` + vault table cleanup (`raw_event`, `turn_vec`, `vault_vec`) in `memfab/erase.py`. Verified by 2 new CLI tests in `tests/integration/test_erase.py`.
+- Regenerated `docs/API.md` (**98 paths, 19 MCP tools** — now includes `/v1/buddy/*`, `/v1/admin/vault/*`, erase, and UI control routes).
+- Created `docs/RUNBOOK.md` and `docs/UI_GUIDE.md`; updated `docs/MODULE_ONBOARDING.md`.
+
+**Suite**: full non-live suite **555 passed** (547 before + 8 new: erase CLI 2, phase 7 5, sleep schema quirk regression 1; 554 passed on first full pass, the 1 new `PROMOTE` test needed a 3rd item for the `>= 2 streams / >= 3 items` guard, fixed and `tests/sleep/test_guards_ops.py` passed 10/10).

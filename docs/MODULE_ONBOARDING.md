@@ -13,8 +13,8 @@ Scopes are namespace patterns (`dev/*`, `ops/morning`, `life!share`); a client c
 
 ## 2. Pick namespaces by topic, not by module
 `dev/<project>` coding work, `ops/<routine>` automations, `agent/<module>` module-private state, `master`, `user/prefs`,
-`life`, `buddy` (private vault, later phase). Modules working on the same project share `dev/<project>` and therefore
-share its tasks, decisions and files.
+`user/profile`, `life`, `buddy` (encrypted SQLCipher vault, no cloud path). Modules working on the same project share
+`dev/<project>` and therefore share its tasks, decisions and files.
 
 ## 3. The loop
 1. `open_stream(namespace, kind, task_id?, external_ref?)`
@@ -29,12 +29,22 @@ share its tasks, decisions and files.
 Routines: `routine_start(id)` returns instructions, last cursor, carry-over; `routine_finish(id, stream, status, cursor,
 carry_over)` stores them exactly (the fabric never infers or edits a cursor).
 
+Buddy (companion) loop:
+1. While the user types/speaks, call `POST /v1/buddy/prefetch {session_id, partial_text}` (warms the cache; 0.3 ms hit).
+2. On submit, call `POST /v1/buddy/turn-context {session_id, text}` and inject `packed_text` (budget 1500 tokens). Honour `usage` labels (`MENTION_OK`, max 1 per turn; `SILENT` shapes tone only).
+3. Log turns to a `buddy` stream (`kind="chat"` or `"voice"`).
+4. Call `POST /v1/feedback {mentioned, used, session_id}` so the tact gate enforces its 3-turn / 24 h cooldown rules.
+5. Life statements spoken in Master/routines/voice/chat streams are copied to `life` automatically via the life bridge (never `dev/*`, `buddy`, or S3 evidence).
+
 ## 4. Client libraries (same contract)
 | Language | File | Notes |
 |---|---|---|
 | Python | `clients/python/memfab_client` | stdlib only; `log()` is non-blocking, batches 50 events / 100 ms, 3 retries, then spools |
 | C# (.NET 4.x csc) | `clients/csharp/MemFabClient.cs` | single file, `System.Web.Extensions`; compiled and exercised in `tests/e2e/test_csharp_client.py` |
-| MCP | `MCP_SERVER.bat --client <id>` | tools `mem_open_stream`, `mem_log_event`, `mem_get_context`, `mem_recall`, ... |
+| TypeScript | `clients/typescript/` | ESM/TS client; verified against a live server |
+| MCP | `MCP_SERVER.bat --client <id>` | 19 tools (`mem_open_stream`, `mem_log_event`, `mem_get_context`, `mem_recall`, buddy/vault tools, ...) |
+
+Owner operations (erase, backup restore, vault recovery) are documented in `docs/RUNBOOK.md` and `docs/UI_GUIDE.md`.
 
 If the API is down, clients write the request to `workspaces\memory-fabric\spool\<client>-<pid>-<id>.jsonl`; the API
 drains the spool on start and every 30 s. Idempotency keys (auto-generated) make re-sends safe.

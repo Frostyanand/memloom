@@ -285,7 +285,7 @@ def op_promote(svc, conn, ctx, raw, idm, unit):
         "SELECT DISTINCT stream_id FROM event_index WHERE event_id IN (%s)" % ",".join("?" * len(support)), support)} if support else set()
     if len(rows) < 2 or len(streams) < 2 and len(rows) < 3:
         return "not_enough_support"        # >= 2 independent uses before a lesson becomes a procedure
-    text = (raw.get("text") or "").strip()
+    text = (raw.get("text") or raw.get("fact_text") or "").strip()
     if not 8 <= len(text) <= 400 or not grounded(text, [r["text"] for r in rows], 0.5):
         return "bad_or_ungrounded_text"
     first = rows[0]
@@ -395,7 +395,7 @@ def op_summary(svc, conn, ctx, raw, idm, unit):
     kids = _items(conn, idm, raw.get("child_ids"))
     if not kids:
         return "unknown_children"
-    text = (raw.get("text") or "").strip()
+    text = (raw.get("text") or raw.get("description") or "").strip()
     if not 20 <= len(text) <= 1500 or not grounded(text, [r["text"] for r in kids], 0.5):
         return "bad_or_ungrounded_text"
     ns = unit.get("namespace") or kids[0]["namespace"]

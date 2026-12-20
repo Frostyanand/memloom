@@ -176,3 +176,68 @@ def test_a_corrected_value_is_never_re_extracted_in_ten_attempts(h):
         assert again is None, i                                       # the gate refused it: tombstone
     assert h.svc.db.query_one("SELECT status FROM memory WHERE mem_id=?", (new,))["status"] == "active"
     assert h.svc.db.query_one("SELECT COUNT(*) c FROM memory WHERE text=? AND status IN ('active','tentative')", (old_text,))["c"] == 0
+
+
+def test_cli_erase_restore_backup_main_and_refuse_overwrite(h, tmp_path, capsys):
+    from memfab import cli
+
+    mid, *_ = make_item(h, f"Decided to keep the {SECRET} token rotated weekly.")
+    backup = h.svc.backup()
+    assert scan(backup.parent, SECRET)
+    h.req("DELETE", f"/v1/memories/{mid}?mode=erase", who="ui")
+
+    dest = tmp_path / "cli_restored.db"
+    rc = cli.main(["--workspace", str(h.svc.paths.workspace), "erase", "restore-backup", "--backup", str(backup), "--dest", str(dest)])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["items_removed"] == 1 and out["encrypted"] is False and out["log_file_exists"] is True
+    assert SECRET.encode() not in dest.read_bytes()
+
+    # Refuses to overwrite existing destination without --force
+    rc2 = cli.main(["--workspace", str(h.svc.paths.workspace), "erase", "restore-backup", "--backup", str(backup), "--dest", str(dest)])
+    assert rc2 == 2
+    rc3 = cli.main(["--workspace", str(h.svc.paths.workspace), "erase", "restore-backup", "--backup", str(backup), "--dest", str(dest), "--force"])
+    assert rc3 == 0
+
+
+def test_cli_erase_restore_backup_vault(tmp_path, capsys):
+    from memfab import cli
+
+    h = Http(tmp_path)
+    try:
+        h.svc.vault.init("correct horse battery staple")
+        vs = h.svc.vault.stack
+        sid = h.req("POST", "/v1/streams", who="buddy", json={"namespace": "buddy", "kind": "chat"}).json()["stream_id"]
+        ev = h.req("POST", "/v1/events", who="buddy", json={"stream_id": sid, "role": "user", "content": f"Secret note about {SECRET}.", "idem_key": "1"}).json()
+        eid = ev.get("event_id") or ev["results"][0]["event_id"]
+        last = vs.db.query_one("SELECT last_seq FROM stream WHERE stream_id=?", (sid,))["last_seq"]
+        item = dict(type="personal", subtype="autobiographical", text=f"User wrote about {SECRET}.", verbatim=None, subject=None,
+                    predicate=None, object=None, entities=[], importance=0.8, criticality=0.0, emotion_label=None, valence=None, arousal=None,
+                    sensitivity="normal", closure_status=None, valid_from=None, referenced_date=None, about_user_life=False, tentative=False,
+                    supersedes=[], tags=[], cues=[], evidence=["e1"])
+        out = {"noop": False, "stream_gist": "g", "items": [item], "ledger_ops": [], "tag_proposals": []}
+        gi = gate.GateInput(sid, {"e1": eid}, {}, last, 50, out, "observer:t:p1.1", from_seq=1, raw_text=lambda e: vs.raw_text(e))
+        mid = vs.db.write(lambda c: gate.apply_observation(c, gi, vs.cfg)).added[0]
+        vs.embed.drain()
+        vbackup = h.svc.vault.backup()
+        assert vbackup is not None and vbackup.is_file()
+        h.req("DELETE", f"/v1/memories/{mid}?mode=erase", who="ui")
+        dest = tmp_path / "vault_restored.db"
+        rc = cli.main(["--workspace", str(h.svc.paths.workspace), "erase", "restore-backup",
+                       "--backup", str(vbackup), "--dest", str(dest), "--vault"])
+        assert rc == 0
+        rep = json.loads(capsys.readouterr().out)
+        assert rep["encrypted"] is True and rep["items_removed"] == 1
+        # Open the restored encrypted vault and confirm item, raw_event, and vault_vec are gone
+        from memfab.buddy import keys as K
+        from memfab.store import db as dbm
+        key_hex = K.key_hex(K.dpapi_unprotect((h.svc.paths.keys_dir / "vault.key.dpapi").read_bytes()))
+        cn = dbm.connect(dest, load_vec=False, key=key_hex)
+        try:
+            assert cn.execute("SELECT COUNT(*) FROM memory").fetchone()[0] == 0
+            assert cn.execute("SELECT COUNT(*) FROM raw_event").fetchone()[0] == 0
+            assert cn.execute("SELECT COUNT(*) FROM vault_vec").fetchone()[0] == 0
+        finally:
+            cn.close()
+    finally:
+        h.close()

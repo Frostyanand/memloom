@@ -58,6 +58,8 @@ GATES: dict[str, list[tuple[str, str, float]]] = {
     "ERASE": [("found_by_search", "<=", 0.0), ("rows_left", "<=", 0.0), ("workspace_file_hits", "<=", 0.0),
               ("restored_backup_hits", "<=", 0.0), ("resurrected_after_attempts", "<=", 0.0), ("backup_had_text_before", ">=", 1.0)],
     "DRILL": [("restored", ">=", 1.0), ("refused_without_key", ">=", 1.0), ("key_file_recreated", ">=", 1.0)],
+    "SCALE": [("recall_p95_ms", "<=", 150.0), ("context_p95_ms", "<=", 80.0), ("projected_total_10y_gb", "<=", 5.0)],
+    "PUB": [("margin_vs_controls", ">=", 0.30)],
 }
 _OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b}
 
@@ -596,7 +598,8 @@ NEEDS_MODEL = {"EXT": "needs a real Observer model: run `memfab eval run EXT --m
 
 def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30, scale: int = 20000,
         embedder: str = "auto", llm: Callable[[dict], dict] | None = None, observer_model: str | None = None,
-        limit_sessions: int | None = None, log: Callable[[str], None] = print) -> dict:
+        limit_sessions: int | None = None, nights: int | None = None, sleep_transcript_path: Path | None = None,
+        public_data_dir: Path | None = None, log: Callable[[str], None] = print) -> dict:
     workdir = Path(workdir)
     world = mg.generate(seed, n_projects=n_projects)
     results: dict[str, dict] = {}
@@ -634,9 +637,21 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
             elif s == "KUH":
                 from evals import phase4
                 r = phase4.suite_kuh(main_lab, world)
-            elif s in ("SLEEP", "DRIFT", "TIER", "REB"):
+            elif s == "SLEEP":
+                from evals import phase4
+                r = phase4.suite_sleep(workdir / "sleep", seed=seed, n_projects=min(n_projects, 12), nights=nights,
+                                       llm=llm, embedder=embedder, transcript_path=sleep_transcript_path)
+            elif s in ("DRIFT", "TIER", "REB"):
                 from evals import phase4
                 r = getattr(phase4, f"suite_{s.lower()}")(workdir / s.lower(), seed=seed, n_projects=min(n_projects, 12))
+            elif s == "SCALE":
+                from evals import phase7
+                n_scale = scale if scale != 20000 else 200000
+                r = phase7.suite_scale(workdir / "scale", n_items=n_scale, seed=seed, embedder=embedder)
+            elif s == "PUB":
+                from evals.public import runner as pub
+                pub_dir = public_data_dir or (Path(__file__).resolve().parent / "public" / "data")
+                r = pub.suite_pub(workdir / "pub", pub_dir, seed=seed, embedder=embedder, reader_llm=llm)
             elif s == "ERASE":
                 from evals import phase6
                 r = phase6.suite_erase(workdir / "erase", seed=seed)
@@ -667,7 +682,9 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
                     r = suite_ext(lab_for("ext"), world, llm, limit_sessions=limit_sessions)
             else:
                 raise ValueError(f"unknown suite {s!r}")
-            r["passed"] = judge(s, r["metrics"])
+            r["passed"] = None if r.get("skipped") else judge(s, r["metrics"])
+            if s == "PUB" and r.get("metrics") and llm is None:
+                r["passed"] = None          # lexical proxy without a real reader LLM is informational only
             if s == "QA" and r["passed"] is not None:
                 r["passed"] = bool(r["passed"] and r["controls"]["margin"] >= 0.30)
             r["seconds"] = round(time.perf_counter() - t0, 1)

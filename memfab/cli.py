@@ -260,18 +260,26 @@ def cmd_eval(args) -> int:
     out_dir = p.workspace / "eval" / "results" / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
     import contextlib
+    sleep_tx = out_dir / "sleep_transcript.json" if ("SLEEP" in suites and args.model) else None
+    pub_dir = Path(args.public_data) if getattr(args, "public_data", None) else (p.module_dir / "evals" / "public" / "data")
     with tempfile.TemporaryDirectory(prefix="memfab-eval-") as td, contextlib.ExitStack() as stack:
         llm = None
         if args.model:
             from evals.real_model import core_llm
             llm = stack.enter_context(core_llm(args.model, num_ctx=cfg.models.gear2_num_ctx))
         results = runner.run(suites, Path(td), seed=args.seed, n_projects=args.projects, scale=args.scale,
-                             embedder=args.embedder, llm=llm, observer_model=args.model, limit_sessions=args.sessions)
+                             embedder=args.embedder, llm=llm, observer_model=args.model, limit_sessions=args.sessions,
+                             nights=getattr(args, "nights", None), sleep_transcript_path=sleep_tx,
+                             public_data_dir=pub_dir)
     from memfab.embed.base import load_embedder
     emb, note = load_embedder(args.embedder if args.embedder != "auto" else cfg.models.embedder, p.models_dir)
     header = f"embedder: `{emb.model_id}`" + (f" - {note}" if note else "")
+    if args.model:
+        header += f" | model: `{args.model}`"
     (out_dir / "results.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     (out_dir / "report.md").write_text(runner.report_md(results, seed=args.seed, header=header), encoding="utf-8")
+    if sleep_tx and sleep_tx.exists():
+        print(f"sleep transcript: {sleep_tx}")
     try:
         rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=p.module_dir, capture_output=True, text=True,
                              timeout=5).stdout.strip() or None
@@ -346,6 +354,37 @@ def cmd_audit(args) -> int:
     return 0
 
 
+def cmd_erase(args) -> int:
+    """`memfab erase restore-backup --backup <file> --dest <file> [--log <jsonl>] [--vault] [--force]`."""
+    from pathlib import Path
+
+    from memfab import erase as erasemod
+
+    p, _cfg = _paths_cfg(args)
+    backup = Path(args.backup)
+    dest = Path(args.dest)
+    if not backup.is_file():
+        print(f"error: backup file not found: {backup}", file=sys.stderr)
+        return 2
+    if dest.exists() and not args.force:
+        print(f"error: destination already exists: {dest} (pass --force to overwrite)", file=sys.stderr)
+        return 2
+    log_path = Path(args.log) if args.log else (p.workspace / ("erase.vault.log.jsonl" if args.vault else "erase.log.jsonl"))
+    entries = erasemod.load_log_file(log_path)
+    key_hex = None
+    if args.vault:
+        from memfab.buddy import keys as K
+
+        kf = p.keys_dir / "vault.key.dpapi"
+        if not kf.is_file():
+            print(f"error: vault key file not found: {kf} (recover vault first with `memfab vault recover`)", file=sys.stderr)
+            return 2
+        key_hex = K.key_hex(K.dpapi_unprotect(kf.read_bytes()))
+    res = erasemod.restore_backup(backup, dest, entries, key_hex=key_hex)
+    print(json.dumps({**res, "log_file": str(log_path), "log_file_exists": log_path.is_file()}, indent=2))
+    return 0
+
+
 def cmd_tap(args) -> int:
     from memfab.taps.cli_bridge import tap_main
 
@@ -362,6 +401,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("backup").set_defaults(fn=cmd_backup)
     rb = sub.add_parser("rebuild"); rb.add_argument("--from-raw", action="store_true", required=True)
     rb.add_argument("--dest", required=True); rb.set_defaults(fn=cmd_rebuild)
+    erz = sub.add_parser("erase")
+    erz_sub = erz.add_subparsers(dest="erase_cmd", required=True)
+    erb = erz_sub.add_parser("restore-backup", help="copy a backup, re-apply the hash-only erase log, and VACUUM")
+    erb.add_argument("--backup", required=True, help="source backup .db file")
+    erb.add_argument("--dest", required=True, help="destination .db file (must not exist unless --force)")
+    erb.add_argument("--log", help="erase log JSONL (default: <workspace>/erase[.vault].log.jsonl)")
+    erb.add_argument("--vault", action="store_true", help="restore an encrypted buddy vault backup using DPAPI key")
+    erb.add_argument("--force", action="store_true", help="allow overwriting an existing destination file")
+    erb.set_defaults(fn=cmd_erase)
     sl = sub.add_parser("sleep"); sl.add_argument("action", choices=["status", "run", "runs", "revert"])
     sl.add_argument("run_id", nargs="?"); sl.add_argument("--jobs"); sl.set_defaults(fn=cmd_sleep)
     sm = sub.add_parser("sim"); sm.add_argument("action", choices=["advance"]); sm.add_argument("--days", type=int, required=True)
@@ -376,13 +424,15 @@ def main(argv: list[str] | None = None) -> int:
     ev = sub.add_parser("eval")
     ev_sub = ev.add_subparsers(dest="eval_cmd", required=True)
     er = ev_sub.add_parser("run")
-    er.add_argument("suites", nargs="*", help="QA KU ABS DEDUP VERB ACL XM RT CRX LAT EXT (default: all)")
+    er.add_argument("suites", nargs="*", help="QA KU ABS DEDUP VERB ACL XM RT CRX LAT EXT SLEEP DRIFT TIER REB BUD OP BRIDGE BLAT PRIV DRILL ERASE SCALE PUB (default: all)")
     er.add_argument("--seed", type=int, default=1)
     er.add_argument("--projects", type=int, default=30)
-    er.add_argument("--scale", type=int, default=20000, help="items for the LAT suite (use 100000 for the gate)")
+    er.add_argument("--scale", type=int, default=20000, help="items for LAT (100000) or SCALE (200000)")
     er.add_argument("--embedder", default="auto")
-    er.add_argument("--model", help="real observer model for EXT, served through a Core Gear-2 lease (e.g. qwen3.5:4b)")
+    er.add_argument("--model", help="real model for EXT, SLEEP, or PUB reader, served through a Core Gear-2 lease (e.g. qwen3.5:4b)")
     er.add_argument("--sessions", type=int, help="limit EXT to the first N generated sessions")
+    er.add_argument("--nights", type=int, help="number of nights for SLEEP (default: 1 with --model, 14 scripted)")
+    er.add_argument("--public-data", help="folder holding LongMemEval-S / LoCoMo JSON files for PUB")
     er.set_defaults(fn=cmd_eval)
     eb = ev_sub.add_parser("bakeoff", help="compare embedders (folders under models/embedders/) on the golden QA set")
     eb.add_argument("embedders", nargs="*", default=["hash"])

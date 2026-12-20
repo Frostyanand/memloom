@@ -168,3 +168,21 @@ def test_supersede_rewrite_must_be_supported_by_the_item_or_its_evidence(rig):
     out, ctx = _apply(rig, run, [{"op": "SUPERSEDE", "old_id": "m1", "new_text": "Use Postgres for storage in the exporter module", "reason": "clarified"}],
                       _idm(rig, old), ("SUPERSEDE",), job="conflicts")
     assert out["applied"] == 1 and rig.row(old)["status"] == "superseded"
+
+
+def test_summary_accepts_description_and_promote_accepts_fact_text(rig):
+    a = rig.add("The Ember project switched search index from Nginx to Loguru", trust="S2")
+    b = rig.add("The Ember project uses Redis for audit trails on Windows", trust="S2")
+    c = rig.add("The Ember project uses Loguru for search index on Windows", trust="S2")
+    run = rig.run()
+    idm = _idm(rig, a, b, c)
+    out, ctx = _apply(rig, run, [{
+        "op": "SUMMARY", "level": "project", "scope_id": "dev/ember", "child_ids": ["m1", "m2"],
+        "description": "The Ember project switched its search index to Loguru and uses Redis for audit trails on Windows.",
+    }], idm, ("SUMMARY",), job="summaries")
+    assert out["applied"] == 1, ctx.stats
+    out2, ctx2 = _apply(rig, run, [{
+        "op": "PROMOTE", "id": "m1", "ids": ["m2", "m3"], "to_subtype": "procedure",
+        "fact_text": "Ember uses Loguru for search index and Redis for audit trails on Windows.",
+    }], idm, ("PROMOTE",), job="reflect")
+    assert out2["applied"] == 1, ctx2.stats

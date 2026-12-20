@@ -26,12 +26,14 @@ what is open, why, what it would take, and how to re-check it. Last updated at t
   runs. Do not rely on Gear 1 for correctness.
 - **To close (optional):** a stricter prompt for 2B, smaller slices, or a different CPU model. Not blocking.
 
-## 3. Nightly sleep consolidation has only run with scripted reflectors - OPEN
+## 3. Nightly sleep consolidation has only run with scripted reflectors - CLOSED (2026-12-20)
 
-- The SLEEP / DRIFT / TIER / REB suites measure the pipeline's guarantees (guards, revert, retention, rebuild). The reflector
-  there is a deterministic stand-in. No real Gear-2 model has been run through the model-driven jobs (dedupe, conflicts,
-  corroborate, reflect, summaries).
-- **To close:** add `memfab eval run SLEEP --model <tag>` and run it once on the real 4B model; read the proposed ops by hand.
+- **Closed:** added `memfab eval run SLEEP --model <tag>` + `sleep_transcript.json` export and ran all 6 model-driven sleep jobs
+  (`fidelity`, `dedupe`, `conflicts`, `corroborate`, `reflect`, `summaries`) against real `qwen3.5:4b` + `embeddinggemma-300m-q4`.
+  Result: 16/16 valid JSON (`bad_output: 0`) across Run 2 + all-jobs probe. Fixed 3 real bugs caught by the live runs:
+  `<item id="mK">` delimiters + batch 50 → 10 in `plan_fidelity`, world-knowledge instruction in `prompts/fidelity.md`, and
+  accepting `description` (`SUMMARY`) / `fact_text` (`PROMOTE`) in `memfab/sleep/ops.py`. See `VERIFICATION_LOG.md`.
+- **Follow-up:** once real user data accumulates in `memory.db`, run one full real night and skim its diff in the Review page.
 
 ## 4. EXT quality is a lexical proxy - OPEN
 
@@ -82,7 +84,17 @@ what is open, why, what it would take, and how to re-check it. Last updated at t
 - Erase is per namespace: the same statement can be re-learned in another namespace. Erase also removes the evidence events of the
   erased items even if a surviving item cites them (that item loses the provenance row).
 - Old backups still contain erased text on disk until they are restored with the erase log or rotated out (7 daily). Restore with
-  `memfab.erase.restore_backup(...)`; there is no CLI command for it yet.
+  `memfab erase restore-backup --backup <file> --dest <file> [--vault] [--force]` (added 2026-12-20; tested for both main and vault DBs).
 - The Privacy page does not yet offer an optional vault passphrase (planned as "optional" in the plan) or a Windows-session-lock
   trigger for the vault.
 - The UI Search page searches the main store only; vault content is shown on Pins & rules (blocks) and through the buddy endpoints.
+
+## 10. Phase 7 standalone status (2026-12-20)
+
+- **7.1 SCALE — PASS:** 200K items / 10 years, `embeddinggemma-300m-q4`, cached NumPy BLAS search on top of `sqlite-vec`.
+  `recall` p95 100.8 ms (`<= 150 ms`), `context` p95 77.7 ms (`<= 80 ms`), 10-year disk projection 0.87 GB (`< 5 GB`),
+  `lancedb_needed: False`. Optional future optimisation: `float16`/`int8` cache if 200K RSS (1.28 GB) ever matters (NFR-07).
+- **7.2 PUB harness — READY (datasets not downloaded):** `evals/public/runner.py` supports LongMemEval-S (stratified 100) and
+  LoCoMo with `--model` reader and negative controls; place datasets in `evals/public/data/` to run real benchmark scores.
+- **7.3 72-hour soak & 7.4 real routines/browser tasks:** pending live module integrations (Master, audio-engine, routines).
+- **7.5 Docs — DONE:** `API.md` regenerated (98 paths, 19 MCP tools), `RUNBOOK.md`, `UI_GUIDE.md`, and updated `MODULE_ONBOARDING.md`.

@@ -47,7 +47,7 @@ class RuleReflector:
             return {"noop": True, "stream_gist": "", "items": [], "ledger_ops": [], "tag_proposals": []}
         if kind == "sleep_fidelity":
             return {"results": [{"id": m.group(1), "verdict": "no" if "[HALLUCINATED]" in m.group(2) else "yes"}
-                                for m in re.finditer(r"^(m\d+): STATEMENT: (.*)$", work["messages"][-1]["content"], re.M)]}
+                                for m in re.finditer(r'<item id="(m\d+)">\s*STATEMENT:\s*(.*)$', work["messages"][-1]["content"], re.M)]}
         if kind == "sleep_dedupe":
             ops = []
             used: set[str] = set()
@@ -188,38 +188,174 @@ def _lab(root: Path, seed: int, n_projects: int, s2: float = 0.6):
 
 
 # ---------------------------------------------------------------------------------------------- SLEEP
-def suite_sleep(workdir: Path, seed: int = 1, n_projects: int = 12, nights: int = 14) -> dict:
+def _seed_real_sleep_world(lab: R.Lab, seed: int, n_projects: int) -> tuple[mg.World, float]:
+    """Build a compact S2-trust world that exercises EVERY model-driven sleep job:
+    duplicates (dedupe), un-slotted conflicting facts on one entity (conflicts), tentative multi-session preferences
+    (corroborate), entity with >=5 active items (reflect), task/project scopes (summaries), and 1 unsupported claim (fidelity).
+    Every non-hallucinated item cites a REAL event with matching text so fidelity checks only catch the planted hallucination."""
     rng = random.Random(seed)
-    lab, world, last = _lab(Path(workdir) / "sleep", seed, n_projects)
+    svc = lab.svc
+    world = mg.generate(seed, n_projects=max(4, min(n_projects, 6)))
+    lab.load_gold(world, s2_fraction=1.0)
+    last = max(s.day for s in world.sessions)
+    lab.at_day(last + 0.5)
+    # 1. Restated duplicates for dedupe
+    inject_dups(lab, rng, 2)
+    # 2. Ingest real events for CacheService items + conflict + reflect entity (>=5 items)
+    ns0 = sorted({s.namespace for s in world.sessions if s.namespace.startswith("dev/")})[0]
+    sid_cs = svc.ingest.open_stream(R.CLI, {"namespace": ns0, "kind": "coding_session"})["stream_id"]
+    cs_facts = [
+        ("decision", "CacheService uses Redis with a 10 minute TTL for session lookups."),
+        ("decision", "CacheService dropped Redis and switched to in-process SQLite caching."),
+        ("system_fact", "CacheService handles read-through caching for API endpoints."),
+        ("system_fact", "CacheService exposes a Prometheus hit-rate metric."),
+        ("system_fact", "CacheService clears stale entries on schema migration."),
+    ]
+    cs_evs = []
+    for _sub, txt in cs_facts:
+        ev = svc.ingest.ingest(R.CLI, {"stream_id": sid_cs, "role": "user", "kind": "message", "content": txt})
+        cs_evs.append(ev.get("event_id") or ev["results"][0]["event_id"])
+    svc.ingest.close_stream(R.CLI, sid_cs)
+
+    def _add_extras(c):
+        from memfab.store import memory as _M
+        ent_id = _M.resolve_entity(c, ns0, "CacheService", "service")
+        for (sub, txt), ev_id in zip(cs_facts, cs_evs):
+            _M.insert_item(c, namespace=ns0, type="fact", subtype=sub, text=txt,
+                           importance=0.7, trust="S2", privacy="normal", source_module="eval", extractor="seed",
+                           evidence=[ev_id], entities=[(ent_id, "subject")], stream_id=sid_cs)
+        # 4. Planted unsupported claim for fidelity check (1 item < 15% of ns0 items)
+        _M.insert_item(c, namespace=ns0, type="fact", subtype="decision",
+                       text="Decided to rewrite CacheService in Fortran and deploy it to Mars orbit.",
+                       importance=0.6, trust="S2", privacy="normal", source_module="eval", extractor="seed",
+                       evidence=[cs_evs[0]], entities=[(ent_id, "subject")], stream_id=sid_cs)
+    svc.db.write(_add_extras)
+
+    # 5. Tentative preference backed by 2 distinct streams with matching evidence for corroborate
+    pref_txt = "The developer prefers concise pytest failure tracebacks with --tb=short."
+    c_evs = []
+    s_first = None
+    for idx in range(2):
+        sp = svc.ingest.open_stream(R.DEV, {"namespace": "user/prefs", "kind": "coding_session"})["stream_id"]
+        if s_first is None:
+            s_first = sp
+        ev = svc.ingest.ingest(R.DEV, {"stream_id": sp, "role": "user", "kind": "message", "content": pref_txt})
+        c_evs.append(ev.get("event_id") or ev["results"][0]["event_id"])
+        svc.ingest.close_stream(R.DEV, sp)
+    svc.db.write(lambda c: M.insert_item(
+        c, namespace="user/prefs", type="fact", subtype="preference", status="tentative",
+        text=pref_txt, importance=0.6, trust="S2", privacy="normal", source_module="eval", extractor="seed",
+        evidence=c_evs, stream_id=s_first))
+    svc.embed.drain()
+    lab.at_day(last + 1)
+    return world, last
+
+
+def suite_sleep(workdir: Path, seed: int = 1, n_projects: int = 12, nights: int | None = None,
+                *, llm=None, embedder: str = "hash", transcript_path: Path | None = None) -> dict:
+    import time as _time
+    real_mode = llm is not None
+    if nights is None:
+        nights = 1 if real_mode else 14
+    rng = random.Random(seed)
+    transcript: list[dict] = []
+    if real_mode:
+        lab = R.Lab(Path(workdir) / "sleep", embedder=embedder)
+        # Lower dedupe_cosine slightly only for hash embedder; real Gemma embedder uses its configured threshold
+        if embedder.startswith("hash"):
+            lab.svc.cfg.sleep.dedupe_cosine = 0.8
+        lab.svc.cfg.sleep.max_units_per_job = 8
+        world, last = _seed_real_sleep_world(lab, seed, n_projects)
+        def _wrapped_llm(work: dict) -> dict:
+            t0 = _time.perf_counter()
+            out = llm(work)
+            dt = round(_time.perf_counter() - t0, 2)
+            transcript.append({
+                "job_id": work.get("job_id"),
+                "kind": work.get("kind"),
+                "model": work.get("model"),
+                "seconds": dt,
+                "prompt_head": (work.get("messages") or [{}])[-1].get("content", "")[:600],
+                "output": out,
+            })
+            return out
+        driver = _wrapped_llm
+    else:
+        lab, world, last = _lab(Path(workdir) / "sleep", seed, n_projects)
+        driver = RuleReflector()
     svc = lab.svc
     committed = aborted = merged = 0
     errors: list[str] = []
     before_last = last_run = None
+    last_stats: dict = {}
     for n in range(1, nights + 1):
         lab.at_day(last + n)
-        inject_dups(lab, rng, 1)                     # a small, realistic nightly trickle (the abort rule is 15 % per namespace)
+        if not real_mode:
+            inject_dups(lab, rng, 1)                 # a small, realistic nightly trickle (the abort rule is 15 % per namespace)
         if n == nights:
             before_last = svc.db.write(guards.checksums)
-        res = svc.sleep.run_inline(RuleReflector(), backup=True)
+        res = svc.sleep.run_inline(
+            driver,
+            jobs=["fidelity", "dedupe", "conflicts", "corroborate", "reflect", "summaries", "tags", "tiers", "views"] if real_mode else None,
+            backup=True,
+        )
         committed += res["status"] == "committed"
         aborted += res["status"] == "aborted"
         last_run = res.get("run_id")
+        last_stats = res.get("stats") or {}
         errors += integrity_errors(svc)
     merged = svc.db.query_one("SELECT COUNT(*) c FROM memory WHERE extractor='sleep:dedupe'")["c"]
     summaries = svc.db.query_one("SELECT COUNT(*) c FROM summary WHERE is_current=1")["c"]
     prot = protected_content_writes(svc)
     comp = provenance_completeness(svc)
     errors += integrity_errors(svc)
-    svc.sleep.revert(last_run)
-    reverted_ok = float(svc.db.write(guards.checksums) == before_last)
+    # Capture change_log rows before reverting (valuable for manual review of real-model runs)
+    changes_sample = [dict(r) for r in svc.db.query(
+        "SELECT tbl, op, row_key, before_json, after_json FROM change_log WHERE run_id=? ORDER BY change_id LIMIT 100",
+        (last_run,))] if real_mode and last_run else []
+    if res["status"] == "committed":
+        svc.sleep.revert(last_run)
+        reverted_ok = float(svc.db.write(guards.checksums) == before_last)
+    else:
+        # Aborted runs already reverted themselves (and wrote one sleep_abort review_item)
+        chk = svc.db.write(guards.checksums)
+        chk.pop("review_item", None)
+        bchk = dict(before_last) if before_last else {}
+        bchk.pop("review_item", None)
+        reverted_ok = float(chk == bchk)
     errors += integrity_errors(svc)
     fault = _fault_injection(Path(workdir) / "sleep_fault", seed)
     m = {"nights": nights, "committed": committed, "aborted": aborted, "merged_items": merged, "summaries": summaries,
          "integrity_errors": len(errors), "protected_writes": prot, "provenance_completeness": round(comp, 4),
          "revert_identical": reverted_ok, **fault}
+    notes = ["scripted reflector: measures the guards and bookkeeping, not model quality"]
+    extra: dict = {}
+    if real_mode:
+        ops_proposed = sum(
+            len((t["output"] or {}).get("ops", [])) + len((t["output"] or {}).get("results", []))
+            for t in transcript if isinstance(t.get("output"), dict)
+        )
+        llm_stats = dict(getattr(llm, "stats", {}) or {})
+        m.update({
+            "real_model": True,
+            "embedder": svc.embedder.model_id,
+            "llm_calls": llm_stats.get("calls", len(transcript)),
+            "llm_bad_output": llm_stats.get("bad_output", 0),
+            "llm_seconds": round(llm_stats.get("seconds", sum(t["seconds"] for t in transcript)), 1),
+            "ops_proposed": ops_proposed,
+            "changes": last_stats.get("changes", {}),
+            "tripped": last_stats.get("tripped", []),
+        })
+        notes = [f"real model run ({svc.embedder.model_id}); inspect transcript for manual review of proposed ops"]
+        payload = {"run_id": last_run, "metrics": m, "llm_errors": llm_stats.get("errors", []),
+                   "transcript": transcript, "changes_sample": changes_sample}
+        if transcript_path is not None:
+            Path(transcript_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(transcript_path).write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        extra["transcript_summary"] = [{"kind": t["kind"], "seconds": t["seconds"], "output": t["output"]} for t in transcript]
+        extra["changes_count"] = len(changes_sample)
     lab.close()
-    return {"metrics": m, "notes": ["scripted reflector: measures the guards and bookkeeping, not model quality"],
-            "errors_sample": errors[:5]}
+    return {"metrics": m, "notes": notes, "errors_sample": errors[:5], **extra}
 
 
 def _fault_injection(root: Path, seed: int) -> dict:
@@ -254,7 +390,7 @@ def _fault_injection(root: Path, seed: int) -> dict:
 
     def all_no(work):
         if work["kind"] == "sleep_fidelity":
-            return {"results": [{"id": m.group(1), "verdict": "no"} for m in re.finditer(r"^(m\d+): STATEMENT", work["messages"][-1]["content"], re.M)]}
+            return {"results": [{"id": m.group(1), "verdict": "no"} for m in re.finditer(r'<item id="(m\d+)">\s*STATEMENT:', work["messages"][-1]["content"], re.M)]}
         return {"ops": [{"op": "NOOP"}]}
 
     r2 = svc.sleep.run_inline(all_no, jobs=["fidelity"], backup=False)
