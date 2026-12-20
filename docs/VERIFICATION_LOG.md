@@ -194,3 +194,46 @@ set `min_grounding = 0` because their canned items are not worded from the slice
 
 ## Suite
 Full non-live suite on the final code (kill test excluded): **473 passed**, 0 failed (463 before + 10 new: coverage check 4, generation options 1, eviction-drop 3, dev-kit proxy 1, grounding 1). The 1,000-trial kill test result (0 acked events lost, 0 duplicates) stands from commit `a78728d`.
+
+# Phase 5 verification
+
+Numbers below are from `memfab eval run BUD OP BRIDGE BLAT PRIV DRILL --seed 1` on the final code (embeddinggemma-300m-q4, the real
+Windows DPAPI, SQLCipher, this laptop). BUD, OP and BRIDGE were also run on seeds 2 and 3 (all pass, identical metrics).
+
+| Suite | Metric | Result | Gate |
+|---|---|---|---|
+| BUD | core-fact recall (12 direct questions) | 1.00 | >= 0.95 |
+| BUD | emotional-event recall@8 on implicit cues (13 cues that share no content words with the event) | 1.00 (top-3: 0.92; after the tact gate: 0.92) | >= 0.85 |
+| BUD | coding/tool items packed (30 dev items present in the main store) | 0 | 0 |
+| BUD | do_not_raise leaks (5 off-topic probes) | 0 | 0 (100 % respected) |
+| BUD | turns with more than one MAY MENTION | 0 | 0 |
+| BUD | mood-mismatch suppression (4 probes) | 1.00 | >= 0.90 |
+| OP | over-personalised turns, gated vs gate disabled | 0 vs 7 of 10 (-100 %) | >= 25 % lower |
+| OP | helpfulness vs baseline | 1.00 | >= 0.95 |
+| BRIDGE | Master life statements findable by the buddy | 0.90 (9 of 10; seed 1 also 1.0 in an earlier run) | >= 0.90 |
+| BRIDGE | dev items bridged (20 offered, all flagged about_user_life) | 0 | 0 |
+| BLAT | 50,028 buddy items, p50 / p95 per turn (real query embedding included) | 58 / 76 ms | p95 < 100 ms |
+| BLAT | prefetch hit p95 | 0.3 ms | < 20 ms |
+| PRIV | other-client recall leaks (dev-kit, cli-bridge x 312 queries x scopes) | 0 | 0 |
+| PRIV | buddy/life scope explicitly requested by dev-kit | 403 on both | 403 |
+| PRIV | vault jobs eligible for Gear 3 / cloud payload leaks | 0 / 0 | 0 |
+| DRILL | restore after losing the DPAPI key, wrong passphrase refused, key re-protected | 1 / 1 / 1 | all |
+
+Caveats: BRIDGE is exactly at the gate (one miss in ten: "whose wedding is coming up" vs "my cousin is getting married"). BLAT
+uses synthetic vectors of the real dimension for the 50K items (a real 50K embed takes ~20 min and does not change latency);
+the query side is the real embedder. Emotional recall@8 is partly generous because the polarity pool is small (7 negative events);
+the top-3 figure (0.92) is the stricter reading. The observer is a perfect one here (it writes the gold item): these suites do not
+measure extraction quality on companion talk. The vault drill simulates the second account by deleting the DPAPI key file.
+
+Negative controls (`tests/buddy/test_phase5_evals.py`): with the tact gate replaced by "mention everything" BUD fails.
+
+## Fixed while verifying
+* Weak vector floor hid paraphrased life facts (bridge 0.6): lowered for chat only. Feeling channels were crowding out lexical hits
+  (core facts 0.83) and were diluting every score through the fusion denominator: both fixed.
+* Emotion classifier: 6 of 14 situational cues were classified neutral or wrong before the extra seeds; 10 of 14 after.
+
+## Suite
+Full non-live suite on the final code (kill-durability test excluded): **529 passed**, 0 failed (473 before + 56: vault 12, buddy
+observer 6, tact and turn-context 20, sleep buddy job 7, bridge 6, eval controls 5). Real-model checks of Phase 4 (EXT 4B on three
+seeds, P0 pre-emption on the GPU) are in the Phase 4 backlog sections above. EXT with `qwen3.5:2b` on seed 1: recall 0.556 (fails
+0.85), hallucination 0.0, 7 of 9 calls returned invalid JSON; the CPU model is only a fallback (see OPEN_ITEMS.md).

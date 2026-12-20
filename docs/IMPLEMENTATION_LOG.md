@@ -308,3 +308,55 @@ and the loader silently fell back to the hash embedder; found when the bake-off 
 ## Real-model results
 See `VERIFICATION_LOG.md` (Phase 4 backlog section) for the numbers. Honest caveats: EXT recall/hallucination are lexical
 proxies on 12 generated sessions per seed; the hallucination figure moves by one item (0.03 per item at n = 63).
+
+# Phase 5: companion (buddy) memory, vault, tact gate, life bridge
+
+## What was built
+* **Vault** (`buddy/vault.py`, `buddy/keys.py`, `store/db.py`): `vault.db` is SQLCipher (`sqlcipher3`); a 32-byte random key is
+  protected at rest by Windows DPAPI (`keys/vault.key.dpapi`) and wrapped for recovery with scrypt (N=2^15) + AES-GCM into
+  `keys/recovery-kit.txt` (min 8-char passphrase). Wrong key refused, no plaintext in the file or the workspace, WAL + FTS5 work.
+  The vault has the same schema as `memory.db` plus `v0001_vault.sql` (`raw_event`, `vault_vec`, `turn_vec`, version 1001).
+  `Vault.stack` is a shallow copy of the service whose db, ingest, embeddings, retriever, observer, memops and sleep engine point
+  at the vault, so the buddy reuses every code path; `egress` is `None` there (no cloud path exists for it). Auto-unlock at start
+  (`buddy.auto_unlock`), lock on close. Daily encrypted `VACUUM INTO` backup with rotation.
+* **Routing** (`service.py`): `buddy` namespace and `sb_` streams go to the vault; a client without scope gets 403 *before* any 423.
+  Jobs: `next_job` offers main-queue jobs (cloud allowed) then vault jobs (`max_gear=2`), `apply_observation`/fail/heartbeat route
+  by job. Recall, expand, correct, pin, suppress, closure and feedback find an item in either store. Recall merges both stores
+  when both scopes are asked; explicit unreadable scopes are 403 (they used to come back empty), a locked vault is skipped
+  silently on default-scope recall and is 423 only when buddy scope is asked for explicitly.
+* **Retrieval for the buddy** (`retrieval/search.py`, `understand.py`): one shared query embedding; emotion channels C6 (feeling,
+  by polarity, ordered by vector closeness) and C7 (what helped before); a wider semantic floor for chat (0.40 instead of 0.62
+  for embeddinggemma) and a lower lexical coverage floor (0.3); the feeling channels do not count in the fusion denominator
+  (they used to lower every lexical hit's score). 13 new situational seed sentences per feeling in `emotion_seeds.json`
+  (classification of implicit cues: 6 of 14 -> 10 of 14).
+* **Turn context** (`buddy/service.py`, `buddy/tact.py`): card from vault blocks (cached by block fingerprint), retrieval over
+  buddy + life + user/prefs + user/profile, the deterministic tact gate, packing into `[CARD] [MAY MENTION] (max 1)
+  [USE SILENTLY] [OPEN THREADS] [GUIDANCE]` (budget 1500), `excluded` (ids + reasons only), timing, prefetch (cache with TTL;
+  a final text matching the partial text at >= 0.9 string similarity reuses vectors and candidates with no embedding).
+  Tact rules (plan 18.4) plus one added rule: **a memory with cosine < 0.45 and no named entity may colour tone but is never
+  brought up** (`low_relevance`) - needed once the semantic floor was widened.
+* **Observer for the buddy**: buddy streams trigger an observe job after 6 user/voice turns (priority 65, `max_gear=2`), idle
+  sweep and nightly upgrades run on the vault too. Gear 3 is never offered for a vault job.
+* **Nightly job 9 `buddy_model`** (`sleep/buddy_job.py`): composes `ongoing_threads` and `relationship_state` blocks, a monthly
+  emotional timeline (`period` summaries citing their items), the rumination check (same negative theme, still open, more
+  mentions in the last 14 days than the 14 before -> a review item once + a guidance flag), and the `buddy_opener` packet. It only
+  writes text built from stored items, skips locked blocks, and is a no-op when nothing changed.
+* **Life bridge**: the gate's bridge existed; it is now tested end to end (Master chat -> `life` -> found by the buddy; dev
+  and buddy items never bridge). Share-to-life: `POST /v1/memories {namespace: buddy, share_to_life: true, origin: user}` stores the
+  private original in the vault and a separate S0 copy in `life` (a client needs the `life!share` scope).
+* **Interfaces**: `POST /v1/buddy/turn-context`, `/v1/buddy/prefetch`, `/v1/admin/vault[/init|/lock|/unlock]`, MCP
+  `mem_buddy_turn_context` and `mem_buddy_prefetch`, CLI `memfab vault status|init|unlock|recover`.
+* **Evaluation**: `evals/datasets/life_sim.py` (seeded five-year persona: 12 core facts, 14 emotional events with implicit cues, 2
+  boundaries, 400 small-talk items, 10 Master statements, 10 neutral requests) and `evals/phase5.py` (BUD, OP, BRIDGE, BLAT, PRIV,
+  DRILL), all registered in the runner and the gate table.
+
+## Rulings and findings
+* A named person is a topic by itself in chat: for the buddy the entity-support filter ("the query must cover the item's other words")
+  is not applied to C3.
+* `Database.checkpoint()` ran inside the writer's transaction and raised "table is locked"; it now commits, checkpoints, reopens.
+* Found by the full suite after the routing change: clients without scope got 423 instead of 403 on buddy streams; explicit
+  forbidden scopes returned an empty list instead of 403; private streams are now upgraded (locally) in the vault. Three tests were
+  updated for the deliberate behaviour changes (explicit forbidden scope = 403; the nightly-upgrade test now asserts that a private
+  stream gets a local-only job).
+* Not done on purpose: the buddy observer has not been run against a real model on companion conversations; thresholds of the tact
+  gate were chosen from the plan, not tuned on live use (see OPEN_ITEMS.md).

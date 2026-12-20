@@ -120,6 +120,41 @@ def cmd_backup(args) -> int:
     return 0
 
 
+def cmd_vault(args) -> int:
+    """Offline vault management on the workspace (the server may be stopped). Passphrases come from --passphrase or the prompt."""
+    import getpass
+    from pathlib import Path
+    from memfab.service import MemoryService
+
+    p, cfg = _paths_cfg(args)
+    cfg.buddy.auto_unlock = False
+    svc = MemoryService(p, cfg)
+    try:
+        v = svc.vault
+        if args.action == "status":
+            print(f"vault: {v.state()}  key file: {v.key_file.exists()}  recovery kit on disk: {v.kit_file.exists()}")
+        elif args.action == "init":
+            pw = args.passphrase or getpass.getpass("recovery passphrase (min 8 chars): ")
+            r = v.init(pw)
+            print(f"vault created. Recovery kit: {r['recovery_kit']}\nMOVE THAT FILE OFF THIS COMPUTER and remember the passphrase: it is the only way back in if the Windows account is lost.")
+        elif args.action == "unlock":
+            v.unlock()
+            print("unlocked (this process only)")
+        elif args.action == "recover":
+            if not args.kit:
+                print("--kit <file> is required")
+                return 2
+            pw = args.passphrase or getpass.getpass("recovery passphrase: ")
+            v.recover(Path(args.kit).read_text(encoding="utf-8"), pw)
+            v.unlock()
+            print("recovered: the key is protected for this Windows profile again")
+        elif args.action == "lock":
+            print("the vault locks when the server stops; to lock a running server use POST /v1/admin/vault/lock")
+    finally:
+        svc.close()
+    return 0
+
+
 def cmd_client(args) -> int:
     from memfab.auth import DEFAULT_CLIENTS, ClientRegistry
     from memfab.store import db as dbm
@@ -331,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     sl.add_argument("run_id", nargs="?"); sl.add_argument("--jobs"); sl.set_defaults(fn=cmd_sleep)
     sm = sub.add_parser("sim"); sm.add_argument("action", choices=["advance"]); sm.add_argument("--days", type=int, required=True)
     sm.add_argument("--jobs"); sm.set_defaults(fn=cmd_sim)
+    vl = sub.add_parser("vault"); vl.add_argument("action", choices=["status", "init", "unlock", "recover", "lock"])
+    vl.add_argument("--passphrase"); vl.add_argument("--kit"); vl.set_defaults(fn=cmd_vault)
     d = sub.add_parser("doctor"); d.add_argument("--json", action="store_true"); d.set_defaults(fn=cmd_doctor)
     c = sub.add_parser("client"); c.add_argument("action", choices=["issue", "revoke", "list"])
     c.add_argument("client_id", nargs="?"); c.add_argument("--read"); c.add_argument("--write")

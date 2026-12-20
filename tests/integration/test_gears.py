@@ -648,11 +648,14 @@ def test_nightly_upgrades_cap_order_and_privacy(lv):
     assert lv.svc.db.write(lambda cn: triggers.nightly_upgrades(cn, lv.svc.cfg)) == 3
     ups = lv.svc.db.query("SELECT * FROM job WHERE kind='upgrade'")
     assert len(ups) == 3 and all(u["min_gear"] == 2 and u["max_gear"] == 2 and u["priority"] == 30 for u in ups)
-    assert sids[0] not in {json.loads(u["payload_json"])["stream_id"] for u in ups}
     assert lv.svc.db.write(lambda cn: triggers.nightly_upgrades(cn, lv.svc.cfg)) == 0       # cap reached for the day
     lv.svc.cfg.upgrade.max_per_night = 99
-    assert lv.svc.db.write(lambda cn: triggers.nightly_upgrades(cn, lv.svc.cfg)) == 1       # remaining stream; no duplicates
+    assert lv.svc.db.write(lambda cn: triggers.nightly_upgrades(cn, lv.svc.cfg)) == 2       # the 2 remaining streams; no duplicates
     assert lv.svc.db.write(lambda cn: triggers.nightly_upgrades(cn, lv.svc.cfg)) == 0
+    # Phase 5: private streams are upgraded too (in the vault), but only ever locally: privacy private, Gear 2 only, never a cloud job
+    priv = [dict(u) for u in lv.svc.db.query("SELECT * FROM job WHERE kind='upgrade'")
+            if json.loads(u["payload_json"])["stream_id"] == sids[0]]
+    assert len(priv) == 1 and priv[0]["privacy"] == "private" and priv[0]["max_gear"] == 2
 
 
 def test_upgrade_cloud_only_when_owner_opts_in(lv):

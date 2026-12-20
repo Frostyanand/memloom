@@ -57,6 +57,14 @@ def test_mood_mismatch_keeps_a_relevant_memory_silent_both_ways():
     assert tact.judge(ctx(valence=0.0), celebratory, 0.9, 0.8, set()).usage == tact.MENTION_OK
 
 
+def test_a_weak_match_with_no_named_entity_only_colours_tone():
+    r = row(text="The user froze during a talk last spring.")
+    assert tact.judge(ctx(), r, 0.9, 0.33, set()).usage == tact.SILENT
+    assert "low_relevance" in tact.judge(ctx(), r, 0.9, 0.33, set()).why
+    assert tact.judge(ctx(), r, 0.9, 0.5, set()).usage == tact.MENTION_OK
+    assert tact.judge(ctx(entity_names={"talk"}), row(text="Prepared the talk."), 0.9, 0.2, {"talk"}).usage == tact.MENTION_OK
+
+
 def test_at_most_one_mention_per_turn_and_it_is_the_best_scored():
     items = [(row(f"mem_{i}", text=f"fact {i}"), s, 0.8, set()) for i, s in enumerate([0.5, 0.9, 0.7])]
     out = tact.apply(ctx(), items)

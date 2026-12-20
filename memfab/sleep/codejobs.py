@@ -279,7 +279,8 @@ def post_backup(svc) -> dict:
     svc.db.backup_to(dest)
     gone = rotate(d, cfg.backup_keep_daily, cfg.backup_keep_weekly, cfg.backup_keep_monthly, today)
     comp = compress_old_raw(svc, cfg.raw_compress_after_days)
-    return {"backup": dest.name, "rotated_out": len(gone), "raw_compressed": comp}
+    vb = svc.vault.backup() if getattr(svc, "vault", None) is not None else None
+    return {"backup": dest.name, "rotated_out": len(gone), "raw_compressed": comp, "vault_backup": vb.name if vb else None}
 
 
 def compress_old_raw(svc, after_days: int) -> int:

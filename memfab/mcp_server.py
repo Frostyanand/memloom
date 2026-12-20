@@ -110,6 +110,17 @@ def build_server(client_id: str) -> FastMCP:
         return be.call("POST", "/v1/feedback", {"used": used or [], "mentioned": mentioned or [], "intent": intent})
 
     @mcp.tool()
+    def mem_buddy_turn_context(text: str, session_id: str | None = None, budget: int | None = None) -> dict:
+        """Companion only. Memory for the next buddy reply: the user card, at most ONE memory the buddy may bring up, memories to use
+        silently (tone only), open threads and guidance. Honour the usage labels: never recite SILENT items."""
+        return be.call("POST", "/v1/buddy/turn-context", {k: v for k, v in dict(text=text, session_id=session_id, budget=budget).items() if v is not None})
+
+    @mcp.tool()
+    def mem_buddy_prefetch(partial_text: str, session_id: str | None = None) -> dict:
+        """Companion only. Warm the memory lookup while the user is still talking (speech or typing); the final turn-context call reuses it."""
+        return be.call("POST", "/v1/buddy/prefetch", {k: v for k, v in dict(partial_text=partial_text, session_id=session_id).items() if v is not None})
+
+    @mcp.tool()
     def mem_expand(id: str, depth: str = "item") -> dict:
         """Expand an id from a packet (m:XXXXXXXX memory item or ev:XXXXXXXX raw event). depth=item (default) |
         versions (what it replaced / was replaced by) | raw (the original evidence content)."""

@@ -62,7 +62,10 @@ class Vault:
             if self.key_file.exists() or self.paths.vault_db.exists():
                 raise ApiError("conflict", "a vault already exists in this workspace", 409)
             key = K.new_key()
-            kit = K.make_recovery_kit(key, recovery_passphrase)         # validates the passphrase before anything is written
+            try:
+                kit = K.make_recovery_kit(key, recovery_passphrase)     # validates the passphrase before anything is written
+            except K.KeyError_ as e:
+                raise ApiError("invalid", str(e), 400) from e
             self.paths.keys_dir.mkdir(parents=True, exist_ok=True)
             self.key_file.write_bytes(K.dpapi_protect(key, self._entropy()))
             auth.restrict_file_to_user(self.key_file)
@@ -142,6 +145,20 @@ class Vault:
         for fn in list(self.listeners):
             fn("lock")
         return {"state": self.state()}
+
+    def backup(self, keep: int = 7) -> Path | None:
+        """Encrypted snapshot of the vault (VACUUM INTO keeps the key), rotated to the last `keep`. None while locked."""
+        db = self.db
+        if db is None:
+            return None
+        d = self.paths.backups_dir / "daily"
+        d.mkdir(parents=True, exist_ok=True)
+        from memfab import timeutil
+        dest = d / f"vault-{timeutil.now().strftime('%Y%m%d')}.db"
+        db.backup_to(dest)
+        for old in sorted(d.glob("vault-2*.db"))[:-keep]:
+            old.unlink(missing_ok=True)
+        return dest
 
     def require(self):
         """The vault-bound service, or 423."""

@@ -1,156 +1,214 @@
 {
- "joy": {
-  "valence": 0.8,
-  "arousal": 0.6,
-  "seeds": [
-   "I am so happy today, everything went great",
-   "That made me really glad and excited",
-   "I'm thrilled, this is wonderful news",
-   "We celebrated and laughed all evening",
-   "I feel joyful and light"
-  ]
- },
- "sadness": {
-  "valence": -0.7,
-  "arousal": 0.3,
-  "seeds": [
-   "I feel really sad and down today",
-   "It made me cry, I am heartbroken",
-   "I miss them so much it hurts",
-   "Everything feels empty and gloomy",
-   "I'm so sorry, I feel hopeless and low"
-  ]
- },
- "anger": {
-  "valence": -0.7,
-  "arousal": 0.8,
-  "seeds": [
-   "I am furious about what they did",
-   "That makes me so angry and mad",
-   "I can't stand this, I'm really pissed off",
-   "I'm fed up and outraged",
-   "They betrayed me and I'm livid"
-  ]
- },
- "fear": {
-  "valence": -0.7,
-  "arousal": 0.8,
-  "seeds": [
-   "I am scared of what might happen",
-   "I'm terrified and afraid of the results",
-   "It frightens me, I feel in danger",
-   "I'm afraid to go there alone",
-   "I am panicking and frightened"
-  ]
- },
- "anxiety": {
-  "valence": -0.5,
-  "arousal": 0.7,
-  "seeds": [
-   "I'm anxious and worried about the exam",
-   "I can't stop worrying, my mind keeps racing",
-   "I feel nervous and on edge all the time",
-   "I'm stressed about the deadline and can't sleep",
-   "I'm uneasy and overwhelmed with worry"
-  ]
- },
- "tiredness": {
-  "valence": -0.3,
-  "arousal": 0.1,
-  "seeds": [
-   "I'm exhausted and burned out",
-   "I am so tired, I can barely keep my eyes open",
-   "I feel drained, I need rest",
-   "I haven't slept and I'm worn out",
-   "I'm completely wiped out today"
-  ]
- },
- "loneliness": {
-  "valence": -0.6,
-  "arousal": 0.3,
-  "seeds": [
-   "I feel lonely and isolated",
-   "Nobody calls me, I have no one to talk to",
-   "I feel alone even in a crowd",
-   "I miss having friends around",
-   "I'm by myself again and it hurts"
-  ]
- },
- "pride": {
-  "valence": 0.7,
-  "arousal": 0.6,
-  "seeds": [
-   "I'm so proud of what I accomplished",
-   "I did it, I finally achieved my goal",
-   "I feel proud of my work and progress",
-   "They said I did an excellent job and it felt great",
-   "I passed with top marks and I am proud"
-  ]
- },
- "love": {
-  "valence": 0.8,
-  "arousal": 0.5,
-  "seeds": [
-   "I love her so much, she means everything to me",
-   "I care deeply about my family",
-   "I adore spending time with him",
-   "My heart is full of love and affection",
-   "I feel so close and grateful for my partner"
-  ]
- },
- "frustration": {
-  "valence": -0.5,
-  "arousal": 0.6,
-  "seeds": [
-   "I'm so frustrated, nothing works",
-   "This keeps failing and it's annoying",
-   "I'm irritated, I've tried everything and it's still broken",
-   "Why does this always go wrong, I'm fed up",
-   "It's maddening, I keep hitting the same wall"
-  ]
- },
- "relief": {
-  "valence": 0.5,
-  "arousal": 0.3,
-  "seeds": [
-   "What a relief, it's finally over",
-   "I feel relieved, the test came back fine",
-   "Thank goodness, the stress is gone",
-   "I can finally relax now",
-   "I'm so relieved it worked out"
-  ]
- },
- "shame": {
-  "valence": -0.6,
-  "arousal": 0.5,
-  "seeds": [
-   "I'm ashamed of what I did",
-   "I feel embarrassed and humiliated",
-   "I feel guilty and regret it deeply",
-   "I'm so embarrassed I want to hide",
-   "I let everyone down and feel ashamed"
-  ]
- },
- "hope": {
-  "valence": 0.5,
-  "arousal": 0.4,
-  "seeds": [
-   "I'm hopeful that things will get better",
-   "I look forward to what comes next",
-   "I believe it will work out in the end",
-   "There is a chance, and I feel optimistic",
-   "I am hoping for good news soon"
-  ]
- },
- "neutral": {
-  "valence": 0.0,
-  "arousal": 0.1,
-  "seeds": [
-   "Please list the files in the project folder",
-   "What time is the meeting scheduled for",
-   "Update the configuration and run the build",
-   "The report is due on Friday",
-   "Show me the latest changes to the module"
-  ]
- }
+  "joy": {
+    "valence": 0.8,
+    "arousal": 0.6,
+    "seeds": [
+      "I am so happy today, everything went great",
+      "That made me really glad and excited",
+      "I'm thrilled, this is wonderful news",
+      "We celebrated and laughed all evening",
+      "I feel joyful and light",
+      "I opened the door and everybody yelled surprise and I laughed till I cried",
+      "We danced in the kitchen and I could not stop grinning",
+      "The whole day felt like sunshine and good news",
+      "I got the call and jumped around the room"
+    ]
+  },
+  "sadness": {
+    "valence": -0.7,
+    "arousal": 0.3,
+    "seeds": [
+      "I feel really sad and down today",
+      "It made me cry, I am heartbroken",
+      "I miss them so much it hurts",
+      "Everything feels empty and gloomy",
+      "I'm so sorry, I feel hopeless and low",
+      "Her empty chair at the table made my throat tighten",
+      "I lay awake missing the way things used to be",
+      "The house feels so quiet and hollow since they left",
+      "I kept looking at old photos and could not stop crying",
+      "Everything around me reminds me of someone who is gone",
+      "I walked by our favourite place and it just felt empty",
+      "I failed again and I feel like I am not good enough",
+      "I just sit there with a heavy heart and no energy"
+    ]
+  },
+  "anger": {
+    "valence": -0.7,
+    "arousal": 0.8,
+    "seeds": [
+      "I am furious about what they did",
+      "That makes me so angry and mad",
+      "I can't stand this, I'm really pissed off",
+      "I'm fed up and outraged",
+      "They betrayed me and I'm livid",
+      "My blood boiled when they brushed me off like that",
+      "We shouted at each other and I slammed the door",
+      "I clenched my fists reading what they wrote about me",
+      "I said harsh things in the heat of the moment and meant them",
+      "It is so unfair and I cannot let it go"
+    ]
+  },
+  "fear": {
+    "valence": -0.7,
+    "arousal": 0.8,
+    "seeds": [
+      "I am scared of what might happen",
+      "I'm terrified and afraid of the results",
+      "It frightens me, I feel in danger",
+      "I'm afraid to go there alone",
+      "I am panicking and frightened",
+      "My hands would not stop shaking when the phone rang",
+      "My heart pounded and my mind went blank in front of everyone",
+      "I froze and could not get a word out",
+      "I had a sinking dread something terrible had happened",
+      "I could not breathe when I heard the news"
+    ]
+  },
+  "anxiety": {
+    "valence": -0.5,
+    "arousal": 0.7,
+    "seeds": [
+      "I'm anxious and worried about the exam",
+      "I can't stop worrying, my mind keeps racing",
+      "I feel nervous and on edge all the time",
+      "I'm stressed about the deadline and can't sleep",
+      "I'm uneasy and overwhelmed with worry",
+      "My stomach was in knots and I rehearsed my answers all night",
+      "I keep counting what could go wrong and cannot switch my mind off",
+      "I lay awake going over tomorrow again and again",
+      "I overheard worries about money and could not stop thinking about it",
+      "Every little noise makes me tense and jumpy"
+    ]
+  },
+  "tiredness": {
+    "valence": -0.3,
+    "arousal": 0.1,
+    "seeds": [
+      "I'm exhausted and burned out",
+      "I am so tired, I can barely keep my eyes open",
+      "I feel drained, I need rest",
+      "I haven't slept and I'm worn out",
+      "I'm completely wiped out today",
+      "The words on the screen swim and nothing goes in anymore",
+      "I just want to sleep for a week and not wake up to deadlines",
+      "My body feels like lead and I can barely drag myself through the day",
+      "I have been pushing too hard for too long and I am running on empty"
+    ]
+  },
+  "loneliness": {
+    "valence": -0.6,
+    "arousal": 0.3,
+    "seeds": [
+      "I feel lonely and isolated",
+      "Nobody calls me, I have no one to talk to",
+      "I feel alone even in a crowd",
+      "I miss having friends around",
+      "I'm by myself again and it hurts",
+      "The hallway is full of laughter and I eat dinner by myself again",
+      "Everyone has plans and nobody thought to include me",
+      "I scroll through chats and no one has messaged me in days",
+      "I sit in a room full of people and still feel invisible"
+    ]
+  },
+  "pride": {
+    "valence": 0.7,
+    "arousal": 0.6,
+    "seeds": [
+      "I'm so proud of what I accomplished",
+      "I did it, I finally achieved my goal",
+      "I feel proud of my work and progress",
+      "They said I did an excellent job and it felt great",
+      "I passed with top marks and I am proud",
+      "My legs ached for days but crossing the finish line made me tear up",
+      "They trusted me to lead the whole group and I could not stop smiling",
+      "I stood a little taller when they read out my name",
+      "Months of hard work finally paid off in front of everyone"
+    ]
+  },
+  "love": {
+    "valence": 0.8,
+    "arousal": 0.5,
+    "seeds": [
+      "I love her so much, she means everything to me",
+      "I care deeply about my family",
+      "I adore spending time with him",
+      "My heart is full of love and affection",
+      "I feel so close and grateful for my partner",
+      "Dad looked at me over dinner and said something I will never forget",
+      "My grandmother held my hand and I felt completely safe",
+      "We sat together and talked for hours and I felt so lucky to have them",
+      "They hugged me tight and my heart was full"
+    ]
+  },
+  "frustration": {
+    "valence": -0.5,
+    "arousal": 0.6,
+    "seeds": [
+      "I'm so frustrated, nothing works",
+      "This keeps failing and it's annoying",
+      "I'm irritated, I've tried everything and it's still broken",
+      "Why does this always go wrong, I'm fed up",
+      "It's maddening, I keep hitting the same wall",
+      "I have tried every approach and it still will not work",
+      "The same wall again and again and nobody listens",
+      "I am stuck repeating the same thing with no progress"
+    ]
+  },
+  "relief": {
+    "valence": 0.5,
+    "arousal": 0.3,
+    "seeds": [
+      "What a relief, it's finally over",
+      "I feel relieved, the test came back fine",
+      "Thank goodness, the stress is gone",
+      "I can finally relax now",
+      "I'm so relieved it worked out",
+      "The results came back fine and my shoulders finally dropped",
+      "It is over and I can breathe again"
+    ]
+  },
+  "shame": {
+    "valence": -0.6,
+    "arousal": 0.5,
+    "seeds": [
+      "I'm ashamed of what I did",
+      "I feel embarrassed and humiliated",
+      "I feel guilty and regret it deeply",
+      "I'm so embarrassed I want to hide",
+      "I let everyone down and feel ashamed",
+      "I wish the ground would swallow me after what I said",
+      "I cannot look them in the eye after letting them down",
+      "Everyone saw me mess up and I want to disappear"
+    ]
+  },
+  "hope": {
+    "valence": 0.5,
+    "arousal": 0.4,
+    "seeds": [
+      "I'm hopeful that things will get better",
+      "I look forward to what comes next",
+      "I believe it will work out in the end",
+      "There is a chance, and I feel optimistic",
+      "I am hoping for good news soon",
+      "I think things might finally turn around soon",
+      "Tomorrow feels a bit brighter than today"
+    ]
+  },
+  "neutral": {
+    "valence": 0.0,
+    "arousal": 0.1,
+    "seeds": [
+      "Please list the files in the project folder",
+      "What time is the meeting scheduled for",
+      "Update the configuration and run the build",
+      "The report is due on Friday",
+      "Show me the latest changes to the module",
+      "What is a good recipe for vegetable soup",
+      "Explain how a refrigerator works",
+      "Suggest a name for a small cafe",
+      "How do I write a polite email",
+      "Tell me about the history of the printing press"
+    ]
+  }
 }

@@ -215,27 +215,37 @@ class MemoryService:
         return self.registry.authenticate(token)
 
     # ------------------------------------------------------------------ streams & events (thin)
-    def _for_ns(self, ns: str):
-        """The service that stores a namespace: the vault stack for `buddy` (423 when locked), else this one."""
-        return self.vault.require() if auth.privacy_for_namespace(ns or "") == "private" else self
+    def _for_ns(self, ns: str, client=None):
+        """The service that stores a namespace: the vault stack for `buddy` (423 when locked), else this one. The caller's scope is
+        checked first so a client with no right to the namespace is told 403, never "locked"."""
+        if auth.privacy_for_namespace(ns or "") == "private":
+            if client is not None and not (client.can_write(ns) or client.can_read(ns)):
+                raise scope_denied(f"client {client.client_id!r} may not use namespace {ns!r}", namespace=ns)
+            return self.vault.require()
+        return self
 
-    def _for_stream(self, stream_id: str):
-        return self.vault.require() if str(stream_id or "").startswith("sb_") else self
+    def _for_stream(self, stream_id: str, client=None):
+        if str(stream_id or "").startswith("sb_"):
+            if client is not None and not (client.can_write("buddy") or client.can_read("buddy")):
+                raise scope_denied(f"client {client.client_id!r} may not use buddy streams", namespace="buddy")
+            return self.vault.require()
+        return self
 
     def open_stream(self, client, req):
-        return self._for_ns(req.get("namespace") or "").ingest.open_stream(client, req)
+        return self._for_ns(req.get("namespace") or "", client).ingest.open_stream(client, req)
 
     def close_stream(self, client, stream_id, status="closed"):
-        return self._for_stream(stream_id).ingest.close_stream(client, stream_id, status)
+        return self._for_stream(stream_id, client).ingest.close_stream(client, stream_id, status)
 
     def get_stream(self, client, stream_id):
-        return self._for_stream(stream_id).ingest.get_stream(client, stream_id)
+        return self._for_stream(stream_id, client).ingest.get_stream(client, stream_id)
 
     def log_events(self, client, body):
         events = body["events"] if isinstance(body, dict) and "events" in body else None
         if events is None:
             ev = body if isinstance(body, dict) else {}
-            target = self._for_stream(ev["stream_id"]) if ev.get("stream_id") else self._for_ns((ev.get("stream") or {}).get("namespace") or "")
+            target = (self._for_stream(ev["stream_id"], client) if ev.get("stream_id")
+                      else self._for_ns((ev.get("stream") or {}).get("namespace") or "", client))
             return target.ingest.ingest(client, body)
         if not isinstance(events, list) or not events:
             return self.ingest.ingest(client, body)               # let the ingest service produce the validation error
@@ -438,8 +448,15 @@ class MemoryService:
         if not q.strip():
             raise invalid("query is required")
         scopes = client.narrow(body.get("scopes"))
+        if body.get("scopes") and not scopes:
+            raise scope_denied("none of the requested scopes may be read by this client", namespace=str(body["scopes"][0]))
         vault_scopes = [s for s in scopes if s == "buddy" or s.startswith("buddy/")]
         main_scopes = [s for s in scopes if s not in vault_scopes]
+        if vault_scopes and self.vault.stack is None and not body.get("scopes"):
+            vault_scopes = []                               # default scopes only: a locked vault is silently skipped, not an error
+            if not main_scopes:
+                return {"packet_text": "", "items": [], "candidates": 0, "info": {"vault": "locked"},
+                        "understanding": {}, "timing_ms": {}}
         kw = dict(query=q, intent="recall", budget=body.get("budget"), types=body.get("types"),
                   subtypes=body.get("subtypes"), time_range=body.get("time_range"),
                   include_cold=bool(body.get("include_cold")), historical=body.get("historical"), client_id=client.client_id)
@@ -609,7 +626,7 @@ class MemoryService:
         return self
 
     def remember(self, client: Client, body: dict) -> dict:
-        tgt = self._for_ns(body.get("namespace") or "")
+        tgt = self._for_ns(body.get("namespace") or "", client)
         if tgt is self:
             return self.memops.remember(client, body)
         share = bool(body.get("share_to_life"))
@@ -694,6 +711,8 @@ class MemoryService:
         files = sorted(d.glob("memory-2*.db"))
         for old in files[:-7]:
             old.unlink(missing_ok=True)
+        if self.vault is not None:
+            self.vault.backup()
         return dest
 
     def close_idle_streams(self, hours: int = 24) -> int:

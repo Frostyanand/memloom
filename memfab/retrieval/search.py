@@ -202,10 +202,10 @@ class Retriever:
             out += [d for d in covered(conn.execute(sql, (m_or, *params, k * 2)).fetchall()) if d["mem_id"] not in seen]
         return out[:k]
 
-    def _c2_vec(self, conn, qvec, scopes, flt, k: int) -> list[tuple[dict, float]]:
+    def _c2_vec(self, conn, qvec, scopes, flt, k: int, floor: float | None = None) -> list[tuple[dict, float]]:
         emb = self.svc.embedder
         hits = self.svc.embed.index.search(conn, qvec, k * 4, scope_buckets(scopes))
-        hits = [(rid, c) for rid, c in hits if c >= emb.min_cos]
+        hits = [(rid, c) for rid, c in hits if c >= (emb.min_cos if floor is None else floor)]
         if not hits:
             return []
         where, params = flt
@@ -234,16 +234,28 @@ class Retriever:
                 out.append(r)
         return out
 
-    def _c_emotion(self, conn, flt, label, subtype, k: int) -> list[dict]:
-        """Items that carry the same feeling (or are support experiences), strongest and newest first."""
+    def _c_emotion(self, conn, flt, label, subtype, k: int, *, valence: float | None = None, qvec=None) -> list[dict]:
+        """Items that carry the same feeling or at least the same kind of feeling (support experiences when asked), then ordered by
+        how close they are to the message. The label of a situational message is often a near miss (loneliness for sadness), so
+        the pool is the same polarity, not only the same label; the order comes from the vectors."""
         where, params = flt
         extra, ep = "", []
-        if label:
+        if label and valence is not None and abs(valence) >= 0.3:
+            extra = " AND (m.emotion_label=? OR (m.valence IS NOT NULL AND m.valence*?>=0.3 AND COALESCE(m.arousal,0)>=0.3))"
+            ep = [label, 1.0 if valence > 0 else -1.0]
+        elif label:
             extra, ep = " AND m.emotion_label=?", [label]
-        rows = conn.execute(f"SELECT m.* FROM memory m WHERE {where}{extra} AND m.type='personal' "
-                            "ORDER BY (m.importance * (0.5 + COALESCE(m.arousal, 0))) DESC, m.recorded_at DESC LIMIT ?",
-                            (*params, *ep, k)).fetchall()
-        return [dict(r) for r in rows]
+        rows = [dict(r) for r in conn.execute(
+            f"SELECT m.* FROM memory m WHERE {where}{extra} AND m.type='personal' "
+            "ORDER BY (m.importance * (0.5 + COALESCE(m.arousal, 0))) DESC, m.recorded_at DESC LIMIT ?",
+            (*params, *ep, max(k, 120))).fetchall()]
+        if qvec is not None and rows and valence is not None:
+            def key(r):
+                v = self.svc.embed.vector_of(conn, r["mem_id"])
+                c = float(np.dot(qvec, v)) if v is not None and v.shape == qvec.shape else 0.0
+                return -(c + (0.15 if r.get("emotion_label") == label else 0.0))
+            rows.sort(key=key)
+        return rows[:k]
 
     def _c3_entities(self, conn, entity_ids: list[str], flt, k: int, hop: bool) -> list[dict]:
         if not entity_ids:
@@ -359,7 +371,9 @@ class Retriever:
             if svc.embedder.semantic or (len(c1) < 3 and self.df.n(conn) <= 30000):
                 if qvec is None:
                     qvec = svc.embed.embed_query(query)
-                vh = self._c2_vec(conn, qvec, scopes, flt, k)
+                # chat paraphrases ("whose wedding is coming up" -> "the cousin is getting married") sit near 0.45; the tact gate
+                # keeps a weak match from being mentioned, so the buddy may look wider than the precise dev-side floor
+                vh = self._c2_vec(conn, qvec, scopes, flt, k, floor=max(0.35, svc.embedder.min_cos - 0.22) if buddy and svc.embedder.semantic else None)
                 add("C2", [r for r, _ in vh], [c for _, c in vh])
         except Exception:                                   # no vectors yet / index missing: other channels still work
             pass
@@ -380,7 +394,7 @@ class Retriever:
                                       enames + [u.time_range.phrase or ""]))
         add("C5", self._c5_raw(conn, query, scopes, 20, now))
         if buddy and u.emotion and u.emotion["label"] != "neutral":     # implicit emotional cue: no names, only a feeling
-            add("C6", self._c_emotion(conn, flt, u.emotion["label"], None, k))
+            add("C6", self._c_emotion(conn, flt, u.emotion["label"], None, k, valence=u.emotion["valence"], qvec=qvec))
             if u.emotion["valence"] < -0.2:
                 add("C7", self._c_emotion(conn, self._filters(scopes, statuses=statuses, types=None,
                                                               subtypes=("support_experience",), include_cold=True),
@@ -389,7 +403,9 @@ class Retriever:
 
         # ---- fusion
         kk = cfg.retrieval.rrf_k
-        denom = sum(CHANNEL_W[c] for c in active) / (kk + 1) or 1.0
+        # the feeling channels are hints: counting them in the denominator would lower every lexical or entity hit
+        core_ch = [c for c in active if c not in ("C6", "C7")]
+        denom = sum(CHANNEL_W[c] for c in (core_ch or active)) / (kk + 1) or 1.0
         items = []
         tasks_closed: dict[str, bool] = {}
         for c in cands.values():

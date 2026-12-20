@@ -78,7 +78,7 @@ def test_recall_scope_narrowing_never_widens(http):
     http.req("POST", "/v1/events", who="ui", json={"stream_id": sid, "role": "user", "content": "exam next tuesday xylophone"})
     for scopes in (["life"], ["*"], ["life", "dev/*"]):
         r = http.req("POST", "/v1/recall", json={"query": "xylophone", "scopes": scopes}).json()  # dev-kit token
-        assert r["items"] == [], scopes
+        assert r.get("items", []) == [], scopes
     r = http.req("POST", "/v1/recall", who="master", json={"query": "xylophone", "scopes": ["life"]}).json()
     assert r["items"]
     r = http.req("POST", "/v1/recall", who="master", json={"query": "xylophone", "scopes": ["dev/*"]}).json()

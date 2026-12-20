@@ -128,8 +128,11 @@ def understand(conn: sqlite3.Connection, text: str, scopes: list[str], *, gaz: G
     u.historical = bool(HISTORICAL_RX.search(text)) or bool(
         u.time_range and u.time_range.end and u.time_range.end < timeutil.local_date(now, tz))
     if personal and emotion is not None and embedder is not None:
-        u.emotion = emotion.classify(qvec if qvec is not None else embedder.embed([text], "query")[0],
-                                     min_cos=0.35 if embedder.semantic else 0.25)
+        qv = qvec if qvec is not None else embedder.embed([text], "query")[0]
+        if buddy and embedder.semantic:                  # a companion hears feelings in situations, not only in "I feel sad"
+            u.emotion = emotion.classify(qv, min_cos=0.30, margin=0.0)
+        else:
+            u.emotion = emotion.classify(qv, min_cos=0.35 if embedder.semantic else 0.25)
     u.facets = [Facet("F1", text)]
     if buddy or not u.is_question:
         for eid, name in u.entities:

@@ -104,8 +104,8 @@ def test_scope_isolation_and_narrowing(h):
     assert {i["namespace"] for i in m["items"]} >= {"dev/jarvis", "ops/nightly"}
     narrowed = recall(h, "deploy decided", who="master", scopes=["ops/*"])
     assert {i["namespace"] for i in narrowed["items"]} == {"ops/nightly"}
-    widened = recall(h, "anatomy exam", scopes=["life"])           # dev-kit may not widen to life
-    assert widened["items"] == []
+    widened = h.req("POST", "/v1/recall", who="Portable_Agentic-dev-kit", json={"query": "anatomy exam", "scopes": ["life"]})
+    assert widened.status_code == 403                            # dev-kit may not widen to life: refused, not silently empty
     life = recall(h, "anatomy exam nervous", who="master")
     assert life["items"] and life["items"][0]["namespace"] == "life"
     other = recall(h, "anatomy exam nervous", who="audio-engine")

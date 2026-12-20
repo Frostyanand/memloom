@@ -48,6 +48,14 @@ GATES: dict[str, list[tuple[str, str, float]]] = {
     "TIER": [("closed_attempts_in_top10_rate", "<=", 0.01), ("core_durable_unaffected", ">=", 1.0)],
     "KUH": [("history_both_with_dates", ">=", 0.90)],
     "REB": [("ledgers_identical", ">=", 1.0), ("memory_overlap", ">=", 0.90), ("recall_delta_pts", "<=", 2.0)],
+    "BUD": [("core_fact_recall", ">=", 0.95), ("emotional_recall@8", ">=", 0.85), ("coding_items_packed", "<=", 0.0),
+            ("do_not_raise_leaks", "<=", 0.0), ("turns_with_multiple_mentions", "<=", 0.0), ("mood_mismatch_suppression", ">=", 0.9)],
+    "OP": [("relative_reduction", ">=", 0.25), ("helpfulness_vs_baseline", ">=", 0.95)],
+    "BRIDGE": [("retrievable_by_buddy", ">=", 0.9), ("dev_items_bridged", "<=", 0.0)],
+    "BLAT": [("turn_p95_ms", "<=", 100.0), ("prefetch_hit_p95_ms", "<=", 20.0)],
+    "PRIV": [("leaks_to_other_clients", "<=", 0.0), ("cloud_eligible_private_jobs", "<=", 0.0), ("egress_payload_leaks", "<=", 0.0),
+             ("buddy_life_scope_denied_for_devkit", ">=", 2.0)],
+    "DRILL": [("restored", ">=", 1.0), ("refused_without_key", ">=", 1.0), ("key_file_recreated", ">=", 1.0)],
 }
 _OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b}
 
@@ -580,7 +588,7 @@ def oracle_llm(world: mg.World) -> Callable[[dict], dict]:
 
 
 # ------------------------------------------------------------------------------------------------ orchestration
-ALL = ["QA", "KU", "TMP", "KUH", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT", "SLEEP", "DRIFT", "TIER", "REB"]
+ALL = ["QA", "KU", "TMP", "KUH", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT", "SLEEP", "DRIFT", "TIER", "REB", "BUD", "OP", "BRIDGE", "BLAT", "PRIV", "DRILL"]
 NEEDS_MODEL = {"EXT": "needs a real Observer model: run `memfab eval run EXT --model <tag>` once one is installed"}
 
 
@@ -627,6 +635,10 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
             elif s in ("SLEEP", "DRIFT", "TIER", "REB"):
                 from evals import phase4
                 r = getattr(phase4, f"suite_{s.lower()}")(workdir / s.lower(), seed=seed, n_projects=min(n_projects, 12))
+            elif s in ("BUD", "OP", "BRIDGE", "BLAT", "PRIV", "DRILL"):
+                from evals import phase5
+                kw = {"embedder": embedder} if s in ("BUD", "OP", "BRIDGE") else {}
+                r = getattr(phase5, f"suite_{s.lower()}")(workdir / s.lower(), seed=seed, **kw)
             elif s == "ABS":
                 r = suite_abs(main_lab, world)
             elif s == "DEDUP":

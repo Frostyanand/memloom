@@ -87,7 +87,8 @@ class BuddyService:
                 if client.can_read(it["namespace"]) and not it["mem_id"].startswith("ev:"):
                     got.append({"mem_id": it["mem_id"], "score": it["score"], "channels": it["channels"],
                                 "store": store})
-        got.sort(key=lambda d: -d["score"])
+        # lexical, entity and semantic hits come before the affect-only pool (a feeling is a hint, not an answer to a question)
+        got.sort(key=lambda d: (set(d["channels"]) <= {"C6", "C7"}, -d["score"]))
         return got[: MAX_ITEMS * 2], und
 
     def _enrich(self, vs, cands: list[dict], qvec: np.ndarray) -> list[tuple[dict, float, float | None, set[str], dict]]:
@@ -162,6 +163,7 @@ class BuddyService:
         t_search = time.perf_counter()
 
         verdicts: list[tact.Verdict] = []
+        excluded: list[tact.Verdict] = []
         rows: dict[str, dict] = {}
         if qvec is not None and cands:
             enriched = self._enrich(vs, cands, qvec)
@@ -170,7 +172,8 @@ class BuddyService:
             recent = {m for t, m in sess["mentions"] if turn - t <= tact.RECENT_MENTION_TURNS}
             ctx = tact.Ctx(text=text, vec=qvec, valence=emo.get("valence") if emo else None, entity_names=ents,
                            recent_mention_ids=recent, now_iso=timeutil.now_iso())
-            verdicts = tact.apply(ctx, [(r, s, c, e) for r, s, c, e, _ in enriched])[:MAX_ITEMS]
+            verdicts, excluded = tact.apply_all(ctx, [(r, s, c, e) for r, s, c, e, _ in enriched])
+            verdicts = verdicts[:MAX_ITEMS]
             rows = {r["mem_id"]: r for r, *_ in enriched}
         t_gate = time.perf_counter()
 
@@ -184,6 +187,7 @@ class BuddyService:
         total = (time.perf_counter() - t0) * 1000
         self.svc.metrics.record("buddy_turn", total)
         return {"card": card, "memories": memories, "guidance": GUIDANCE, "packed_text": packed,
+                "excluded": [{"mem_id": v.mem_id, "why": "; ".join(v.why)} for v in excluded],
                 "timing_ms": {"total": round(total, 1), "embed": round((t_emb - t0) * 1000, 1),
                               "search": round((t_search - t_emb) * 1000, 1), "gate": round((t_gate - t_search) * 1000, 1)},
                 "prefetch_hit": hit is not None}

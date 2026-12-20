@@ -12,6 +12,7 @@ DO_NOT_RAISE_COS = 0.6        # the user touched a do_not_raise topic themselves
 HIGH_SENS_COS = 0.55          # the user opened a high-sensitivity topic themselves
 RECENT_MENTION_TURNS = 3
 RECENT_MENTION_HOURS = 24
+MENTION_MIN_COS = 0.45        # below this, and with no named entity, a memory may colour tone but is never brought up
 MOOD_NEG = -0.2
 MOOD_POS = 0.3
 
@@ -76,15 +77,22 @@ def judge(ctx: Ctx, row: dict, score: float, cos: float | None, item_entities: s
     iv, mv = row.get("valence"), ctx.valence
     if iv is not None and mv is not None and ((mv < MOOD_NEG and iv > MOOD_POS) or (mv > 0.2 and iv < -MOOD_POS)):
         silent.append("mood_mismatch")
+    if not hit and c < MENTION_MIN_COS:
+        silent.append("low_relevance")
     if silent:
         return Verdict(row["mem_id"], SILENT, why + silent, score)
     return Verdict(row["mem_id"], MENTION_OK, why, score)
 
 
 def apply(ctx: Ctx, items: list[tuple[dict, float, float | None, set[str]]]) -> list[Verdict]:
-    """items: (row, score, cos, entity_names). Returns verdicts for the non-excluded items, best first, with at most one
-    MENTION_OK (the highest score); every other would-be mention becomes SILENT."""
+    return apply_all(ctx, items)[0]
+
+
+def apply_all(ctx: Ctx, items: list[tuple[dict, float, float | None, set[str]]]) -> tuple[list[Verdict], list[Verdict]]:
+    """items: (row, score, cos, entity_names). Returns (kept, excluded): kept are best first with at most one MENTION_OK (the
+    highest score), every other would-be mention becomes SILENT; excluded carry only ids and reasons, never text."""
     out = [judge(ctx, r, s, c, e) for r, s, c, e in items]
+    excluded = [v for v in out if v.usage == EXCLUDE]
     kept = sorted((v for v in out if v.usage != EXCLUDE), key=lambda v: -v.score)
     seen = False
     for v in kept:
@@ -92,4 +100,4 @@ def apply(ctx: Ctx, items: list[tuple[dict, float, float | None, set[str]]]) -> 
             if seen:
                 v.usage, v.why = SILENT, v.why + ["one_mention_per_turn"]
             seen = True
-    return kept
+    return kept, excluded
