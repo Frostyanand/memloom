@@ -75,6 +75,7 @@ class MemoryService:
             self._write_worker_token()
         from memfab.buddy.vault import Vault
         self.vault = Vault(self)
+        self._load_overrides()
         from memfab.buddy.service import BuddyService
         self.buddy = BuddyService(self)
         if cfg.buddy.auto_unlock and self.vault.key_file.exists():
@@ -616,6 +617,15 @@ class MemoryService:
                 "streams": [{**dict(s), "gist": gists.get(s["stream_id"])} for s in streams]}
 
     # ------------------------------------------------------------------ explicit memory operations
+    def _load_overrides(self) -> None:
+        """Owner choices made in the UI (bridge toggles) survive restarts."""
+        row = self.db.query_one("SELECT v FROM kv WHERE k='bridge_overrides'")
+        if row:
+            d = json.loads(row["v"])
+            self.cfg.bridge.per_module_overrides = dict(d.get("modules", {}))
+            if "kinds" in d:
+                self.cfg.bridge.source_kinds = list(d["kinds"])
+
     def _for_mem(self, ident: str):
         """The store that holds a memory item: this one, or the vault when the id is only found there."""
         if M.resolve_id(self.db.read(), ident):
@@ -635,6 +645,17 @@ class MemoryService:
             life = self.memops.remember(client, {**body, "namespace": "life", "share_to_life": False})
             out["life_copy"] = life["mem_id"]
         return out
+
+    def erase(self, client: Client, ident: str, cascade: bool = True) -> dict:
+        """The only true deletion (plan 22.5). Owner / admin only; works on both stores."""
+        if not (client.user_facing and client.can_admin):
+            raise scope_denied("erase is for the owner (UI/admin) only")
+        from memfab import erase as erasemod
+        home = self._for_mem(ident)
+        res = erasemod.erase_in_store(home, ident, cascade=cascade, who=client.client_id)
+        self.buddy.invalidate()
+        self.bus.publish({"type": "memory_erased", "count": len(res["erased"])})
+        return res
 
     def correct(self, client: Client, ident: str, body: dict) -> dict:
         return self._for_mem(ident).memops.correct(client, ident, body)

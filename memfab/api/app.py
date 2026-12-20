@@ -221,6 +221,12 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
     def remember(body: S.MemoryIn, request: Request, c: Client = Depends(current)):
         return svc_of(request).remember(c, body.model_dump(exclude_none=True))
 
+    @app.delete("/v1/memories/{ident}")
+    def erase_memory(ident: str, request: Request, mode: str = "erase", cascade: bool = True, c: Client = Depends(admin)):
+        if mode != "erase":
+            raise ApiError("invalid", "only mode=erase is supported; use suppress to hide an item", 400)
+        return svc_of(request).erase(c, ident, cascade)
+
     @app.post("/v1/memories/{ident}/correct")
     def correct(ident: str, body: S.MemoryCorrect, request: Request, c: Client = Depends(current)):
         return svc_of(request).correct(c, ident, body.model_dump(exclude_none=True))

@@ -31,3 +31,7 @@ pre { white-space:pre-wrap; word-break:break-word; font:12px/1.5 var(--mono); ba
 table { width:100%; border-collapse:collapse; } td, th { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); font-size:13px; vertical-align:top; }
 th { color:var(--dim); font-weight:500; }
 .err { color:var(--bad); padding:12px 0; }
+
+.actions{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;align-items:center}
+button.danger{border-color:#a33;color:#a33}
+textarea{font:inherit;background:inherit;color:inherit;border:1px solid #888;padding:4px;max-width:100%}

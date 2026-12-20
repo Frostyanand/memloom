@@ -360,3 +360,34 @@ proxies on 12 generated sessions per seed; the hallucination figure moves by one
   stream gets a local-only job).
 * Not done on purpose: the buddy observer has not been run against a real model on companion conversations; thresholds of the tact
   gate were chosen from the plan, not tuned on live use (see OPEN_ITEMS.md).
+
+
+# Phase 6: UI v2 and owner control
+
+## What was built
+* **Erase with cascade** (`memfab/erase.py`, `DELETE /v1/memories/{id}?mode=erase&cascade=true`, owner/admin only, works on the main
+  store and the vault). Removes the item, its supersession chain, bridged copies and originals, summaries citing them, review and
+  change-log rows, usage rows, edges, vectors, FTS rows, entity/tag links; the evidence events they cite (JSONL line overwritten in
+  place with `{"v":1,"event_id":..,"erased":true}` padded to the same length so offsets stay valid, also inside compressed `.zst`
+  files; vault `raw_event`/`turn_vec` rows deleted; blobs deleted when unreferenced); lines of blocks (preambles, task state) that
+  quote the text; and the old text kept inside earlier correction tombstones. Left behind: hash-only tombstones (`[erased]`) and a
+  hash-only erase log (`kv['erase_log']` and `erase.log.jsonl`) that `restore_backup()` re-applies to an older backup. `PRAGMA
+  secure_delete=ON` is now set on every connection, the FTS indexes are optimised and the database is VACUUMed after an erase, so no
+  freed page keeps the text.
+* **Owner control routes** (`api/ui_control.py`, all behind UI session + CSRF): review queue (accept / reject / dismiss, disputed and
+  tentative items, last sleep runs with per-table diff and revert), pins and rules (versioned blocks incl. the vault's, history, pinned
+  memories), item actions (pin, suppress, closure, correct, erase with preview and typed confirmation), tags (accept, merge, rename)
+  and entities (merge, alias, description), routine global instructions, privacy (vault lock/unlock, bridge toggles per stream kind and
+  per module that persist across restarts, client scopes and token revoke, the egress log), health (eval results, run cheap suites,
+  reindex).
+* **UI**: nine pages (Search, Timeline, Tasks, Routines, Review, Pins & rules, Tags & entities, Privacy, Health); still vanilla JS with
+  no `innerHTML`/`eval` (checked by a test).
+* **Suite ERASE** in the eval runner and gate table.
+
+## Rulings and findings
+* Evals started from the UI run as a subprocess (`memfab eval run ... --embedder hash`). The harness sets the process clock to a
+  simulated date, which would have corrupted the live server's session expiry when run in-process (found by the test).
+* Erase removes the evidence events of the erased items even when another surviving item cites them (the text is the point); the
+  surviving item loses that provenance row. Erase is the one allowed exception to add-only: block lines and earlier tombstones are
+  edited in place.
+* A tombstone is per namespace: the same statement can still be learned in a different namespace.

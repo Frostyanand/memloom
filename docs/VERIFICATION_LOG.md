@@ -237,3 +237,26 @@ Full non-live suite on the final code (kill-durability test excluded): **529 pas
 observer 6, tact and turn-context 20, sleep buddy job 7, bridge 6, eval controls 5). Real-model checks of Phase 4 (EXT 4B on three
 seeds, P0 pre-emption on the GPU) are in the Phase 4 backlog sections above. EXT with `qwen3.5:2b` on seed 1: recall 0.556 (fails
 0.85), hallucination 0.0, 7 of 9 calls returned invalid JSON; the CPU model is only a fallback (see OPEN_ITEMS.md).
+
+
+# Phase 6 verification
+
+**ERASE suite** (`memfab eval run ERASE`, generated sessions, 12 random items erased with cascade, hash embedder):
+found by search 0 of 12 (FTS + vectors); rows left 0; hits of the erased text in the workspace (raw JSONL, views, blobs, `memory.db`,
+WAL) 0; the backup taken before the erase did contain the text, and restored with the erase log it holds 0 hits; after 10 re-ingestion
+attempts of 6 erased statements each (as new observations in the same namespace) 0 came back (gate tombstone). PASS.
+Also in `tests/integration/test_erase.py` (9 tests): raw line blanking with other offsets intact, compressed raw files, supersession
+chain + bridged copy + summary cascade, no-cascade, owner-only (403 for dev-kit, cli-bridge, buddy, master), vault item erase
+(`raw_event` rows and vector removed), restore-with-log byte scan, and a corrected value refused by the gate in 10 attempts.
+
+**UI smoke checklist** (real browser, a throwaway server on a temp workspace with the vault initialised; executed by script in the
+page, 2026-12-20): every page loads without an error (Search, Timeline, Tasks, Routines, Review, Pins & rules, Tags & entities,
+Privacy, Health); on an item: Pin / Unpin, Suppress / Unsuppress, set closure, Correct (old and new version appear), Erase with the
+typed confirmation (2 items erased through the chain, the search no longer finds it; a byte scan of the whole workspace for the text
+found nothing); Pins & rules: save a block, value persisted; Privacy: Lock then Unlock the vault, toggle a bridge kind off and on;
+Health: Reindex, start the QA/ABS/ACL evaluation. Backend round trips of the same actions (plus review accept/reject/dismiss, run diff
+and revert, tag accept/merge/rename, entity merge/alias, routine instructions, bridge toggle persistence, client revoke, egress log) are
+in `tests/integration/test_ui.py` (16 tests). Not clicked by hand in the browser: review-queue buttons, tag/entity buttons and routine
+save (covered by the API tests only; the pages render).
+
+**Suite**: full non-live suite **547 passed**, 0 failed (529 before + 18: erase 9, UI control 8, plus one scope test).

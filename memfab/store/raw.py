@@ -202,6 +202,47 @@ class RawStore:
             lg.write(torn[:4096] + b"\n")
         return True
 
+    def erase_spans(self, rel: str, spans: list[tuple[int, int, str]]) -> int:
+        """Overwrite the given lines (offset, length incl. newline, event_id) with an erase marker padded to the same length, so
+        every other offset stays valid (plan 22.5). Works on plain and compressed files. Returns lines blanked."""
+        if not spans:
+            return 0
+        p = self.abs(rel)
+        z = p.with_name(p.name + ".zst")
+        recompress = False
+        with self._lock:
+            h = self._handles.pop(rel, None)
+            if h:
+                h.close()
+        if not p.exists() and z.exists():                           # inflate, blank, deflate again
+            d = zstd.ZstdDecompressor()
+            idx = json.loads(p.with_name(p.name + ".idx").read_text(encoding="utf-8"))
+            data = z.read_bytes()
+            with open(p, "wb") as out:
+                for _o, _l, zo, zl in idx:
+                    out.write(d.decompress(data[zo:zo + zl]))
+            z.unlink()
+            p.with_name(p.name + ".idx").unlink(missing_ok=True)
+            self._zcache.pop(rel, None)
+            recompress = True
+        n = 0
+        with open(p, "rb+") as f:
+            for off, length, event_id in spans:
+                body = length - 1
+                mark = json.dumps({"v": 1, "event_id": event_id, "erased": True}, separators=(",", ":")).encode()
+                if len(mark) > body:
+                    mark = b'{"erased":true}'
+                if len(mark) > body:
+                    mark = b"{}"
+                f.seek(off)
+                f.write(mark + b" " * (body - len(mark)) + b"\n")
+                n += 1
+            f.flush()
+            os.fsync(f.fileno())
+        if recompress:
+            self.compress(rel)
+        return n
+
     def close(self) -> None:
         with self._lock:
             for h in self._handles.values():

@@ -55,6 +55,8 @@ GATES: dict[str, list[tuple[str, str, float]]] = {
     "BLAT": [("turn_p95_ms", "<=", 100.0), ("prefetch_hit_p95_ms", "<=", 20.0)],
     "PRIV": [("leaks_to_other_clients", "<=", 0.0), ("cloud_eligible_private_jobs", "<=", 0.0), ("egress_payload_leaks", "<=", 0.0),
              ("buddy_life_scope_denied_for_devkit", ">=", 2.0)],
+    "ERASE": [("found_by_search", "<=", 0.0), ("rows_left", "<=", 0.0), ("workspace_file_hits", "<=", 0.0),
+              ("restored_backup_hits", "<=", 0.0), ("resurrected_after_attempts", "<=", 0.0), ("backup_had_text_before", ">=", 1.0)],
     "DRILL": [("restored", ">=", 1.0), ("refused_without_key", ">=", 1.0), ("key_file_recreated", ">=", 1.0)],
 }
 _OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b}
@@ -588,7 +590,7 @@ def oracle_llm(world: mg.World) -> Callable[[dict], dict]:
 
 
 # ------------------------------------------------------------------------------------------------ orchestration
-ALL = ["QA", "KU", "TMP", "KUH", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT", "SLEEP", "DRIFT", "TIER", "REB", "BUD", "OP", "BRIDGE", "BLAT", "PRIV", "DRILL"]
+ALL = ["QA", "KU", "TMP", "KUH", "ABS", "DEDUP", "VERB", "ACL", "XM", "RT", "CRX", "LAT", "EXT", "SLEEP", "DRIFT", "TIER", "REB", "BUD", "OP", "BRIDGE", "BLAT", "PRIV", "DRILL", "ERASE"]
 NEEDS_MODEL = {"EXT": "needs a real Observer model: run `memfab eval run EXT --model <tag>` once one is installed"}
 
 
@@ -635,6 +637,9 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
             elif s in ("SLEEP", "DRIFT", "TIER", "REB"):
                 from evals import phase4
                 r = getattr(phase4, f"suite_{s.lower()}")(workdir / s.lower(), seed=seed, n_projects=min(n_projects, 12))
+            elif s == "ERASE":
+                from evals import phase6
+                r = phase6.suite_erase(workdir / "erase", seed=seed)
             elif s in ("BUD", "OP", "BRIDGE", "BLAT", "PRIV", "DRILL"):
                 from evals import phase5
                 kw = {"embedder": embedder} if s in ("BUD", "OP", "BRIDGE") else {}

@@ -19,6 +19,7 @@ PRAGMAS = (
     "PRAGMA synchronous=NORMAL",
     "PRAGMA busy_timeout=5000",
     "PRAGMA foreign_keys=ON",
+    "PRAGMA secure_delete=ON",                     # erased text must not linger in freed pages (plan 22.5)
     "PRAGMA temp_store=MEMORY",
     "PRAGMA mmap_size=268435456",
     "PRAGMA cache_size=-65536",
@@ -190,6 +191,18 @@ class Database:
         def _do(conn):
             conn.execute("COMMIT")                      # the writer wraps us in BEGIN IMMEDIATE; a checkpoint needs none
             try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                conn.execute("BEGIN IMMEDIATE")
+
+        self.write(_do)
+
+    def vacuum(self) -> None:
+        """Rewrite the file so freed pages are gone (used after an erase)."""
+        def _do(conn):
+            conn.execute("COMMIT")
+            try:
+                conn.execute("VACUUM")
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
             finally:
                 conn.execute("BEGIN IMMEDIATE")

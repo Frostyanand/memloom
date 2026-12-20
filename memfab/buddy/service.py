@@ -42,6 +42,12 @@ class BuddyService:
         self._sess: dict[str, dict] = {}                       # session_id -> {"turn": n, "mentions": deque[(turn, mem_id)]}
         svc.vault.listeners.append(self._on_vault)
 
+    def invalidate(self) -> None:
+        """Drop everything cached from memory (after an erase): the card, prefetched candidates and session mentions."""
+        with self._lock:
+            self._card = None
+            self._pre.clear()
+
     def _on_vault(self, ev: str) -> None:
         with self._lock:
             self._card = None

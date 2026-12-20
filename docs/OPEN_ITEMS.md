@@ -74,3 +74,15 @@ what is open, why, what it would take, and how to re-check it. Last updated at t
 - Emotional-recall@8 is generous when only a few negative events exist (the feeling pool is small); the top-3 figure is 0.92.
 - The buddy MCP tools and `memfab vault` CLI exist and are smoke-tested only (HTTP routes have full tests).
 - `core/` reads `GET /v1/services` slowly while speech runs (item 1); the buddy path itself does not depend on Core.
+
+## 9. Phase 6 items
+
+- UI buttons not clicked by hand in a browser (only through their API tests): review accept/reject/dismiss, tag and entity buttons,
+  routine save. Do a five-minute click-through of those when you first use the UI.
+- Erase is per namespace: the same statement can be re-learned in another namespace. Erase also removes the evidence events of the
+  erased items even if a surviving item cites them (that item loses the provenance row).
+- Old backups still contain erased text on disk until they are restored with the erase log or rotated out (7 daily). Restore with
+  `memfab.erase.restore_backup(...)`; there is no CLI command for it yet.
+- The Privacy page does not yet offer an optional vault passphrase (planned as "optional" in the plan) or a Windows-session-lock
+  trigger for the vault.
+- The UI Search page searches the main store only; vault content is shown on Pins & rules (blocks) and through the buddy endpoints.

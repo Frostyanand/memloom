@@ -156,6 +156,8 @@ def build_router(svc_of) -> APIRouter:
     def memory(ident: str, request: Request, depth: str = "versions", c: Client = Depends(session)):
         return svc_of(request).expand(c, ident, depth)
 
+    from memfab.api import ui_control
+    r.include_router(ui_control.build(svc_of, session))
     return r
 
 
