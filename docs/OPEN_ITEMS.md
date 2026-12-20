@@ -67,7 +67,10 @@ what is open, why, what it would take, and how to re-check it. Last updated at t
   mood -0.2 / +0.3) feel right in a live conversation needs the real buddy to be run for a few days.
 - Vault auto-unlock uses Windows DPAPI for the current user; anything running as that user can unlock it. That is the intended
   trust boundary (the data is protected against disk theft, other users and other clients, not against malware running as you).
-- The vault is not yet included in the daily `VACUUM INTO` backup rotation of the main database (`vault_backup`): see Phase 5
-  notes. The recovery kit restores the key, not lost data.
-- MCP tools for the buddy endpoints (`buddy_turn_context`, `buddy_prefetch`) and a `memfab vault ...` CLI are listed in the plan
-  but only the HTTP routes exist so far (see below if added).
+- The vault **is** in the daily backup rotation (encrypted `vault-YYYYMMDD.db`, last 7). The recovery kit is written to
+  `keys/recovery-kit.txt` on this same disk: **move it somewhere else** (print it or a USB stick), otherwise it protects nothing
+  when the disk or the Windows account is lost.
+- BRIDGE sits exactly on its gate (0.90, one miss in ten: paraphrase "whose wedding is coming up" vs "cousin is getting married").
+- Emotional-recall@8 is generous when only a few negative events exist (the feeling pool is small); the top-3 figure is 0.92.
+- The buddy MCP tools and `memfab vault` CLI exist and are smoke-tested only (HTTP routes have full tests).
+- `core/` reads `GET /v1/services` slowly while speech runs (item 1); the buddy path itself does not depend on Core.
