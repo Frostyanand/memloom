@@ -257,3 +257,52 @@ pre-emption, the circuit breaker and the egress guard apply unchanged. Code jobs
 * Sleep with a **real** Gear-2 model (needs the 2B/4B model, see above): the SLEEP / DRIFT / TIER numbers use scripted
   reflectors, so they prove the guards, revert and retention rules, not model quality.
 * The `memfab rebuild` CLI does not re-run the Observer (it needs a model); the REB eval does, with the scripted oracle.
+
+
+# Phase 4 backlog closed (real models, real GPU, real recordings)
+
+Everything listed under "Still not done (needs the owner)" above was run after the owner approved downloads and the GPU
+(2026-12-20). What was added and why:
+
+## Models and where they live
+Core spawns an isolated Ollama per module with `OLLAMA_MODELS=<module>/models`, so all weights are in `models/` (git-ignored).
+| Model | Size | Use |
+|---|---|---|
+| `qwen3.5:4b` (Q4_K_M) | 3.3 GB | Gear 2 observer (GPU lease, ~3.1 GB VRAM at `num_ctx` 16384, fully resident) |
+| `qwen3.5:2b` | 2.7 GB | Gear 1 candidate (CPU); not yet measured |
+| `embeddinggemma-300m` q4 ONNX (Gemma licence) | 185 MB | **default embedder**, dim 768, 23 ms per query on CPU |
+| `bge-m3` int8, `bge-small-en-v1.5` int8 | 540 / 31 MB | alternatives (config-selectable) |
+| `ms-marco-MiniLM-L-6-v2` int8 | 23 MB | cross-encoder reranker |
+`PREFERRED` embedder order: Gemma q4, bge-m3, bge-small, hash. `tokenizers` is pinned `<1` (1.0 removed the API the loader uses
+and the loader silently fell back to the hash embedder; found when the bake-off ran on hash vectors).
+
+## Rulings
+* **Embedder = Gemma q4, `min_cos` 0.62, `dup_cos` 0.88.** The int8 Gemma was the same quality but 133 ms per query and failed
+  the 20k-item LAT gate; q4 is 23 ms and passes. bge-small abstained poorly (best ABS 0.84); bge-m3 is 22-33 ms per document.
+  Thresholds are per-model in the model's `config.json` (`min_cos`, `dup_cos`, `tomb_cos`, `solo_cos`, `output`, `model_file`).
+  Cost: paraphrase recall at the higher floor is 0.70-0.84 (tracked, not gated).
+* **Reranker is opt-in** (`rerank_default = false`). It adds ~70 ms per recall, no measurable gain on the eval, and cannot
+  abstain: the "unanswerable" questions are about the wrong project or entity, which look relevant to a relevance model.
+  Abstention is done by the cosine floor plus entity handling.
+* **A connection that drops because Core evicted our model is a pre-emption, not a failed attempt.** Found by the real P0
+  test: when a protected lease evicts the memory model, the in-flight call dies with `ReadError` before the 2 s monitor poll
+  sees why; the job then consumed an attempt (2 of 3 runs). The worker now checks the P0 flag and its own lease after such an
+  error and requeues without an attempt (`Worker._preempt`, `_lease_gone`). Two unit tests; a connection error with no
+  visible cause still fails the attempt.
+* **Observer reliability on a 4B model** (mechanisms, all in `observer/service.py`, `store/jobs.py`, `observer/slicer.py`,
+  `sleep/engine.py`): `num_predict` 3000 (a greedy 4B sometimes never closes its JSON: 117 s), temperature 0 at the first try
+  and 0.2 with a new seed on a retry, prompt `p1.1` (one item per decision/fact; casual decision phrasing; failure plus lesson),
+  an **incompleteness check** (the first answer per gear is rejected if >= 3 user decision cues exist and fewer than half are
+  covered by citations or decision items; the second answer is always accepted) and a retry that shows only 8 events.
+  Incomplete answers are failures of kind `incomplete` and use the normal escalation ladder.
+* **`MEMFAB_NO_TAP=1`** switches off the cli-bridge tap, so tests and eval servers never read the owner's real job folders.
+* **Dev-kit proxy patch (other repo, uncommitted for review).** `Portable_Agentic-dev-kit/scripts/src/OllamaToolProxy.cs`
+  gained an optional `MemFab` class (about 300 lines, one call site). It reads the whole conversation that every request
+  already carries, so nothing on the response path is touched; a background thread posts new messages (idempotency keys make
+  repeats free). It is off unless a client token is found (`MEMFAB_TOKEN`, `MEMFAB_TOKEN_FILE`, or
+  `workspaces/memory-fabric/clients/Portable_Agentic-dev-kit.token`), and `MEMFAB_OFF=1` disables it. Not done there: block-aligned
+  masking (changes the model's prompt, needs its own eval) and session start/end packets (Phase 5).
+
+## Real-model results
+See `VERIFICATION_LOG.md` (Phase 4 backlog section) for the numbers. Honest caveats: EXT recall/hallucination are lexical
+proxies on 12 generated sessions per seed; the hallucination figure moves by one item (0.03 per item at n = 63).

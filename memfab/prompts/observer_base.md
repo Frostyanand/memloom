@@ -30,6 +30,8 @@ greetings and pleasantries, the agent restating things, abandoned speculation (u
 then record it as an attempt), anything already in <recent_observations>.
 
 RULES
+- ONE ITEM PER DECISION OR FACT. If the slice contains six decisions, write six separate items, each with its own
+  evidence. NEVER join several decisions or facts into one item (no semicolon lists). Short items are good.
 - ADD-ONLY. If something changed versus a recent observation, write a NEW item and list the old id in
   "supersedes" (only ids from <recent_observations>).
 - Every item MUST list the event ids that support it in "evidence". No evidence → no item.

@@ -68,13 +68,15 @@ def _mean(xs) -> float:
 class Lab:
     """A throw-away standalone service over a temp workspace, with a simulated clock."""
 
-    def __init__(self, root: Path, *, embedder: str = "auto"):
+    def __init__(self, root: Path, *, embedder: str = "auto", env: dict | None = None):
         self.root = Path(root)
         mod = self.root / "mod"
         mod.mkdir(parents=True, exist_ok=True)
+        if not embedder.startswith("hash"):
+            mod = Path(__file__).resolve().parent.parent      # real module dir: models/embedders/<name> lives there
         p = pathsmod.resolve(module_dir=mod, env={}, workspace_override=str(self.root / "ws"))
         cfg = cfgmod.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", "MEMFAB_CORE__ENABLED": "false",
-                                            "MEMFAB_MODELS__EMBEDDER": embedder})
+                                            "MEMFAB_MODELS__EMBEDDER": embedder, **(env or {})})
         self.svc = MemoryService(p, cfg)
         self.now = timeutil.parse_iso(BASE_DAY)
         timeutil.set_clock(lambda: self.now)
@@ -112,7 +114,7 @@ class Lab:
             items = [it for it in sess.items if rng.random() >= drop]
             out = {"noop": not items, "stream_gist": f"{sess.project} session", "ledger_ops": [], "tag_proposals": [],
                    "items": [self.gold_out(it) for it in items]}
-            gi = gate.GateInput(sid, id_map, {}, seq, 50, out, "observer:gold:p1.0", from_seq=1,
+            gi = gate.GateInput(sid, id_map, {}, seq, 50, out, "observer:gold:p1.1", from_seq=1,
                                 raw_text=lambda eid: self.svc.raw_text(eid))
             res = self.svc.db.write(lambda c: gate.apply_observation(c, gi, self.svc.cfg))
             stats["sessions"] += 1
@@ -360,7 +362,7 @@ def suite_xm(lab: Lab) -> dict:
     out = {"noop": False, "stream_gist": "exporter work", "ledger_ops": [], "tag_proposals": [], "items": [dec, fail]}
     for it in out["items"]:
         it["evidence"] = ["e1"]
-    gi = gate.GateInput(sid, {"e1": e1}, {}, 5, 50, out, "observer:gold:p1.0", from_seq=1, raw_text=lambda eid: svc.raw_text(eid))
+    gi = gate.GateInput(sid, {"e1": e1}, {}, 5, 50, out, "observer:gold:p1.1", from_seq=1, raw_text=lambda eid: svc.raw_text(eid))
     tid = svc.db.query_one("SELECT task_id FROM stream WHERE stream_id=?", (sid,))["task_id"]
     svc.db.write(lambda c: (gate.apply_observation(c, gi, svc.cfg),
                             c.execute("UPDATE memory SET task_id=? WHERE stream_id=?", (tid, sid))))
@@ -523,7 +525,11 @@ def suite_ext(lab: Lab, world: mg.World, llm: Callable[[dict], dict], *, limit_s
             work = nj["work"]
             if work.get("empty"):
                 continue
-            svc.apply_observation({"job_id": nj["job"]["job_id"], "gear": 1, "output": llm(work), "extractor": work["extractor"]})
+            out = llm(work)
+            if not out:                                    # unusable answer: what the real worker reports, so the job is retried
+                svc.job_fail(nj["job"]["job_id"], {"kind": "schema", "gear": 1, "error": "model did not return valid JSON"})
+                continue
+            svc.apply_observation({"job_id": nj["job"]["job_id"], "gear": 1, "output": out, "extractor": work["extractor"]})
         svc.embed.drain()
         produced[si] = [dict(r) for r in svc.db.query("SELECT mem_id, text, subtype FROM memory WHERE stream_id=?", (sid,))]
     n_gold = n_hit = n_prod = n_unsupported = n_valuable = 0
@@ -579,14 +585,16 @@ NEEDS_MODEL = {"EXT": "needs a real Observer model: run `memfab eval run EXT --m
 
 
 def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30, scale: int = 20000,
-        embedder: str = "auto", llm: Callable[[dict], dict] | None = None, log: Callable[[str], None] = print) -> dict:
+        embedder: str = "auto", llm: Callable[[dict], dict] | None = None, observer_model: str | None = None,
+        limit_sessions: int | None = None, log: Callable[[str], None] = print) -> dict:
     workdir = Path(workdir)
     world = mg.generate(seed, n_projects=n_projects)
     results: dict[str, dict] = {}
     labs: list[Lab] = []
 
     def lab_for(name: str) -> Lab:
-        lab = Lab(workdir / name, embedder=embedder)
+        lab = Lab(workdir / name, embedder=embedder,
+                  env={"MEMFAB_MODELS__OBSERVER_GEAR1": observer_model} if observer_model and name == "ext" else None)
         labs.append(lab)
         return lab
 
@@ -639,7 +647,7 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
                 if llm is None:
                     r = {"metrics": {}, "notes": [NEEDS_MODEL["EXT"]], "skipped": True}
                 else:
-                    r = suite_ext(lab_for("ext"), world, llm)
+                    r = suite_ext(lab_for("ext"), world, llm, limit_sessions=limit_sessions)
             else:
                 raise ValueError(f"unknown suite {s!r}")
             r["passed"] = judge(s, r["metrics"])

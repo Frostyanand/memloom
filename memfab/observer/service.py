@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from memfab.errors import ApiError
 from memfab.observer import gate, schema as sch, slicer, triggers
@@ -10,6 +11,10 @@ from memfab.store import jobs
 
 log = logging.getLogger("memfab.observer")
 TIME_LIMIT = {1: 600, 2: 180, 3: 120}
+# A user message that plainly states a choice. A small model sometimes writes the first decision and closes the list.
+DECISION_CUE = re.compile(r"\b(let'?s (?:go|use|switch|pick|choose)|we'?ll (?:go|use|pick)|we will (?:use|go)|go with|decided to|"
+                          r"i(?:'ve| have)? decided|switch(?:ing)? to|i want (?:us )?to use|please use|stick with)\b", re.I)
+MIN_CUES = 3
 
 
 class ObserverService:
@@ -44,7 +49,8 @@ class ObserverService:
                 self.svc.db.read(), p["stream_id"], max_tokens=self.max_tokens(gear, scale), cfg=self.cfg,
                 after_seq=st["upgraded_seq"], upto_seq=st["observed_seq"], recent_n=0)
         else:
-            sl = slicer.build_slice(self.svc.db.read(), p["stream_id"], max_tokens=self.max_tokens(gear, scale), cfg=self.cfg)
+            sl = slicer.build_slice(self.svc.db.read(), p["stream_id"], max_tokens=self.max_tokens(gear, scale), cfg=self.cfg,
+                                    max_events=p.get("_max_events"))
         if sl is None:
             self.svc.db.write(lambda c: jobs.complete(c, job["job_id"], gear, {"empty": True}))
             return {"empty": True}
@@ -68,8 +74,15 @@ class ObserverService:
                 "extractor": slicer.extractor_name(model), "messages": messages,
                 "schema": schema, "domain": sl.domain, "slice_tokens": sl.tokens,
                 "time_limit_sec": TIME_LIMIT.get(gear, 600) if gear < 3 else self.cfg.cloud.timeout_sec,
-                "options": {"num_ctx": self.cfg.models.gear1_num_ctx if gear <= 1 else self.cfg.models.gear2_num_ctx,
-                            "temperature": 0, "top_p": 1, "seed": 42}}
+                "options": self.gen_options(gear, p)}
+
+    def gen_options(self, gear: int, payload: dict) -> dict:
+        """Deterministic first (temperature 0), but a small model can fall into a repetition loop under greedy decoding
+        (seen with a real 4B: 117 s of output that never closes the JSON). Output is capped, and a retry after a bad answer
+        at this gear samples a little with a new seed instead of repeating the identical failing call."""
+        fails = int((payload.get("_fails") or {}).get(str(gear), 0))
+        return {"num_ctx": self.cfg.models.gear1_num_ctx if gear <= 1 else self.cfg.models.gear2_num_ctx,
+                "temperature": 0 if fails == 0 else 0.2, "top_p": 1, "seed": 42 + fails, "num_predict": 3000}
 
     # ------------------------------------------------------------------ apply (writer transaction)
     def apply(self, job_id: str, gear: int, output: dict, extractor: str) -> dict:
@@ -80,6 +93,9 @@ class ObserverService:
         if kv is None:
             raise ApiError("conflict", "no prepared slice for this job (lease expired?)", 409)
         meta = json.loads(kv["v"])
+        why = self.incomplete(row, meta, output, gear)
+        if why:
+            raise sch.SchemaError(why)
 
         def _w(conn):
             cur = conn.execute("SELECT status FROM job WHERE job_id=?", (job_id,)).fetchone()
@@ -105,6 +121,32 @@ class ObserverService:
         out["next_job"] = nxt
         return out
 
+    def incomplete(self, row, meta: dict, output: dict, gear: int) -> str | None:
+        """Coverage check (the first answer only, per gear): when the slice has >= 3 plainly stated decisions and the items
+        cite fewer than half of them, reject once so the retry (new seed, small temperature) can list them all. The second
+        answer at a gear is accepted whatever it covers, so a slice can never be lost to this check."""
+        if meta.get("upgrade") or row["kind"] != "observe":
+            return None
+        if int((jobs.payload(row).get("_fails") or {}).get(str(gear), 0)) >= 1:
+            return None
+        ids = meta.get("ids") or {}
+        if not ids:
+            return None
+        ev = self.svc.db.query("SELECT event_id, role, filtered_text FROM event_index WHERE event_id IN (%s)" % ",".join("?" * len(ids)),
+                               tuple(ids.values()))
+        by_id = {r["event_id"]: r for r in ev}
+        cues = [k for k, eid in ids.items() if eid in by_id and by_id[eid]["role"] in ("user", "voice_user")
+                and DECISION_CUE.search(by_id[eid]["filtered_text"] or "")]
+        if len(cues) < MIN_CUES:
+            return None
+        items = [it for it in (output.get("items") or []) if isinstance(it, dict)]
+        cited = {e for it in items for e in (it.get("evidence") or [])}
+        covered = sum(1 for k in cues if k in cited or f"e{int(k[1:]) + 1}" in cited)
+        n_dec = sum(1 for it in items if it.get("subtype") == "decision")
+        if covered * 2 < len(cues) or n_dec * 2 < len(cues):
+            return f"incomplete: {n_dec} decision items, citing {covered} of {len(cues)} stated decisions"
+        return None
+
     def fail(self, job_id: str, error: str, *, gear: int, kind: str = "error") -> dict:
         if kind == "preempted":
             self.svc.db.write(lambda c: jobs.requeue(c, job_id))
@@ -112,6 +154,7 @@ class ObserverService:
         if kind == "egress_denied":
             st = self.svc.db.write(lambda c: jobs.egress_denied(c, job_id, error))
             return {"status": st}
-        st = self.svc.db.write(lambda c: jobs.fail(c, job_id, error, gear=gear, cfg=self.cfg, timeout=(kind == "timeout")))
+        st = self.svc.db.write(lambda c: jobs.fail(c, job_id, error, gear=gear, cfg=self.cfg, timeout=(kind == "timeout"),
+                                                   incomplete=(kind == "incomplete")))
         self.svc.metrics.incr("observer_failures")
         return {"status": st}

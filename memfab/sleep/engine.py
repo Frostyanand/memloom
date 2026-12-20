@@ -252,11 +252,13 @@ class SleepEngine:
         else:
             messages = p["messages"]
             model = self.cfg.models.sleep_gear2 or self.cfg.models.observer_gear2
+        fails = int((p.get("_fails") or {}).get(str(gear), 0))
         return {"empty": False, "job_id": job["job_id"], "kind": job["kind"], "gear": gear, "model": model,
                 "extractor": f"sleep:{p['job']}:{model}", "messages": messages, "schema": p["schema"],
                 "domain": "sleep", "slice_tokens": sum(len(m["content"]) for m in messages) // 4,
                 "time_limit_sec": 240 if gear < 3 else self.cfg.cloud.timeout_sec,
-                "options": {"num_ctx": self.cfg.models.gear2_num_ctx, "temperature": 0, "top_p": 1, "seed": 42}}
+                "options": {"num_ctx": self.cfg.models.gear2_num_ctx, "temperature": 0 if not fails else 0.2, "top_p": 1,
+                            "seed": 42 + fails, "num_predict": 3000}}
 
     def apply(self, job_id: str, gear: int, output: dict, extractor: str) -> dict:
         row = self.svc.db.query_one("SELECT * FROM job WHERE job_id=?", (job_id,))

@@ -44,7 +44,7 @@ class Env:
 
     def run(self, output, upgrade=False, **kw):
         row = self.s.db.query_one("SELECT last_seq FROM stream WHERE stream_id=?", (self.sid,))
-        gi = gate.GateInput(self.sid, dict(self.map), dict(self.obs), row["last_seq"], 50, output, "observer:t:p1.0",
+        gi = gate.GateInput(self.sid, dict(self.map), dict(self.obs), row["last_seq"], 50, output, "observer:t:p1.1",
                             from_seq=1, upgrade=upgrade, **kw)
         return self.s.db.write(lambda c: gate.apply_observation(c, gi, CFG))
 
@@ -97,7 +97,7 @@ def test_code_owned_fields_from_stream(env):
     m = env.items()[0]
     assert (m["namespace"], m["privacy"], m["stream_id"], m["project_id"], m["source_module"]) == \
            ("dev/jarvis", "normal", env.sid, "jarvis", "dev")
-    assert m["extractor"] == "observer:t:p1.0" and m["tier"] == "hot"
+    assert m["extractor"] == "observer:t:p1.1" and m["tier"] == "hot"
 
 
 def test_verbatim_checked_against_evidence(env):

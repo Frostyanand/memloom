@@ -87,7 +87,11 @@ def expire_leases(conn: sqlite3.Connection) -> int:
     return cur.rowcount
 
 
-def fail(conn: sqlite3.Connection, job_id: str, error: str, *, gear: int, cfg, timeout: bool = False) -> str:
+INCOMPLETE_MAX_EVENTS = 8
+
+
+def fail(conn: sqlite3.Connection, job_id: str, error: str, *, gear: int, cfg, timeout: bool = False,
+         incomplete: bool = False) -> str:
     """Count an attempt and apply the escalation ladder (plan 12.7). Returns the new status."""
     row = get(conn, job_id)
     if row is None:
@@ -97,6 +101,8 @@ def fail(conn: sqlite3.Connection, job_id: str, error: str, *, gear: int, cfg, t
     fails[str(gear)] = fails.get(str(gear), 0) + 1
     if timeout and not p.get("_slice_scale"):
         p["_slice_scale"] = 0.5                       # retry once with a half-size slice
+    if incomplete:
+        p["_max_events"] = INCOMPLETE_MAX_EVENTS      # the model listed too few decisions: show it fewer events per call
     attempts = row["attempts"] + 1
     new_min, status = row["min_gear"], "queued"
     max_local = cfg.observer.max_attempts_local

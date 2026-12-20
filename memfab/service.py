@@ -15,6 +15,7 @@ from memfab.ingest.pipeline import IngestService
 from memfab.ledgers import routines as routled
 from memfab.ledgers import tasks as taskled
 from memfab.embed.base import load_embedder
+from memfab.embed.rerank import load_reranker
 from memfab.embed.pipeline import EmbedPipeline
 from memfab.memops import MemOps
 from memfab.metrics import Metrics
@@ -61,6 +62,7 @@ class MemoryService:
         from memfab.sched.egress import EgressGuard
         self.egress = EgressGuard(self.db, paths.logs_dir / "egress.log")
         self.retriever = Retriever(self)
+        self.retriever.reranker = load_reranker(cfg.models.reranker, paths.models_dir)
         self.memops = MemOps(self)
         self.scheduler = Scheduler(self)
         self.ingest.on_observer_check = lambda conn, info: obs_triggers.check(conn, self.cfg, info["stream_id"],
@@ -137,13 +139,13 @@ class MemoryService:
             summary = engine.apply(jid, gear, body.get("output") or {}, body.get("extractor") or "observer:unknown")
             return {"ok": True, "summary": summary}
         except obs_schema.SchemaError as e:
-            st = self.observer.fail(jid, f"schema: {e}", gear=gear, kind="schema")
+            st = self.observer.fail(jid, f"schema: {e}", gear=gear, kind="incomplete" if str(e).startswith("incomplete") else "schema")
             return {"ok": False, "error": f"schema: {str(e)[:300]}", "status": st["status"]}
 
     def job_fail(self, job_id: str, body: dict) -> dict:
         res = self.observer.fail(job_id, body.get("error") or "", gear=int(body.get("gear") or 1),
                                  kind=body.get("kind") or "error")
-        if (body.get("kind") or "error") in ("error", "schema", "timeout"):
+        if (body.get("kind") or "error") in ("error", "schema", "timeout", "incomplete"):
             row = self.db.query_one("SELECT kind FROM job WHERE job_id=?", (job_id,))
             if row and row["kind"].startswith("sleep_"):
                 self.sleep.note_error(job_id)

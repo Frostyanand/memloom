@@ -17,7 +17,7 @@ from memfab.sched.cloud import CloudClient
 from memfab.sched.core_client import BusyWithP0, CoreError, InsufficientRam
 from memfab.sched.egress import EgressDenied
 from memfab.sched.idle import OWN_MODULE
-from memfab.sched.llm import LlmError, LlmTimeout, OllamaClient
+from memfab.sched.llm import LlmBadOutput, LlmError, LlmTimeout, OllamaClient
 
 log = logging.getLogger("memfab.worker")
 
@@ -300,6 +300,38 @@ class Worker:
         except httpx.HTTPError:
             pass
 
+    def _lease_gone(self, gear: int) -> str | None:
+        """Our own lease vanished from Core while a job ran (evicted by a higher-priority module)."""
+        if self.lease is None or not hasattr(self.runtime, "leases"):
+            return None
+        try:
+            ids = {l.get("lease_id") for l in self.runtime.leases()}
+        except CoreError:
+            return None
+        return "lease_evicted" if self.lease.get("lease_id") not in ids else None
+
+    def _preempt(self, job_id: str, gear: int, reason: str, th: threading.Thread) -> "Outcome":
+        t0 = time.monotonic()
+        if th.is_alive():
+            if gear >= 3:
+                self.cloud.http.close()
+            else:
+                self.llm.http.close()                       # aborts the in-flight request
+        if gear == 2:
+            self.release()                                  # GPU first: the lease must be gone within 2 s
+        self.stats["last_release_sec"] = round(time.monotonic() - t0, 3)
+        if self.stats["last_release_sec"] > self.cfg.gear2.release_deadline_sec:
+            log.warning("pre-emption release took %.2fs (> %.1fs deadline)", self.stats["last_release_sec"],
+                        self.cfg.gear2.release_deadline_sec)
+        th.join(timeout=5)
+        if gear == 1 and self.lease is not None:
+            self.llm = self.llm_factory(self.lease["endpoint_url"])
+        elif gear >= 3:
+            self.cloud = None
+        self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": "preempted", "gear": gear, "error": f"pre-empted: {reason}"})
+        self.stats["preempted"] += 1
+        return Outcome("preempted", reason)
+
     def _should_stop(self, job_id: str, gear: int) -> str | None:
         """Everything that must interrupt a running job; polled every `gear2.stop_poll_sec` (plan 15.4 pre-emption)."""
         if not self._heartbeat(job_id):
@@ -354,27 +386,18 @@ class Worker:
             except Exception:  # noqa: BLE001
                 reason = "check_error"
             if reason:
-                t0 = time.monotonic()
-                if gear >= 3:
-                    self.cloud.http.close()
-                else:
-                    self.llm.http.close()                   # aborts the in-flight request
-                if gear == 2:
-                    self.release()                          # GPU first: the lease must be gone within 2 s
-                self.stats["last_release_sec"] = round(time.monotonic() - t0, 3)
-                if self.stats["last_release_sec"] > self.cfg.gear2.release_deadline_sec:
-                    log.warning("pre-emption release took %.2fs (> %.1fs deadline)", self.stats["last_release_sec"],
-                                self.cfg.gear2.release_deadline_sec)
-                th.join(timeout=5)
-                if gear == 1 and self.lease is not None:
-                    self.llm = self.llm_factory(self.lease["endpoint_url"])
-                elif gear >= 3:
-                    self.cloud = None
-                self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": "preempted", "gear": gear,
-                                                                   "error": f"pre-empted: {reason}"})
-                self.stats["preempted"] += 1
-                return Outcome("preempted", reason)
+                return self._preempt(job_id, gear, reason, th)
         err = box.get("err")
+        if (isinstance(err, LlmError) and not isinstance(err, (LlmTimeout, LlmBadOutput)) and gear <= 2
+                and "unreachable" in str(err)):
+            # Core evicts our model to make room for a protected lease; the in-flight call then drops before our poll sees
+            # why. A dropped connection with a visible cause is a pre-emption, not a failed attempt.
+            try:
+                reason = self._should_stop(job_id, gear) or self._lease_gone(gear)
+            except Exception:  # noqa: BLE001
+                reason = None
+            if reason:
+                return self._preempt(job_id, gear, reason, th)
         if isinstance(err, EgressDenied):
             self.api.post(f"/internal/v1/jobs/{job_id}/fail", {"kind": "egress_denied", "gear": gear, "error": err.reason})
             self.stats["egress_denied"] += 1

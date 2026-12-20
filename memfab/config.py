@@ -113,7 +113,7 @@ class Retrieval(_S):
     channel_top_k: int = 50
     fused_top_k: int = 60
     rerank_top_k: int = 30
-    rerank_default: bool = True
+    rerank_default: bool = False
     buddy_rerank: str = "auto"
     min_final_score: float = 0.35
     budget_default: int = 2000

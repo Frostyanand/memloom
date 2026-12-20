@@ -130,3 +130,55 @@ measure the pipeline's guarantees, not model quality. A real-model run is `memfa
 
 Caveats: REB uses the scripted oracle Observer, so it measures the rebuild plumbing (raw -> L1 -> ledgers -> items ->
 embeddings), not run-to-run stability of a real model. TIER's retrievability check uses the hash embedder.
+
+
+# Phase 4 backlog: real models, real GPU (2026-12-20)
+
+Hardware: RTX 4050 6 GB (free; nothing else leased), Core 11440, Ollama 0.40.13 via Core lease, observer `qwen3.5:4b`.
+
+## Embedder bake-off (eval world, 20 projects, 4 seeds)
+| | recall@10 | ABS (gate 0.85) | DEDUP rate / false merges | query ms | LAT p95 (limit 80 ms for context) |
+|---|---|---|---|---|---|
+| hash-v1-384 | 1.0 | n/a (control) | - | <1 | not measured |
+| bge-small int8 | 1.0 | best 0.84 (fail) | - | 3 | 32 / 31 pass |
+| Gemma int8 | 1.0 | pass | - | 133 | **190 fail** |
+| **Gemma q4 (chosen)** | 1.0 | 0.977 / 0.932 / 0.955 / 0.886 | 0.032 / 0.008 / 0.016 / 0.016, 0 false merges (gate 0.05) | 23 | 84 recall / 76.5 context, pass |
+Full suites on Gemma (seeds 1-2): QA, KU, KUH, ABS, DEDUP, VERB, ACL, XM, RT, CRX pass. TMP is tracked only: semantic embedders
+return neighbouring days for a wrong-day control (0.3 / 0.2), because a day in a query is a ranking boost, not a filter.
+
+## Real GPU (Core leases, `MEMFAB_LIVE=1`)
+| Test | Result |
+|---|---|
+| Gear 2 lease | fully resident on GPU, 3,093 MB VRAM, 7.7 s preload, release 0.65 s, VRAM free 0.2 s |
+| Real observe job | done in 37 s, 2 decisions extracted |
+| Real P0 pre-emption (final code, 4 runs) | `preempted` 4/4; worker returned 1.91-2.11 s after the P0 request; the job stays queued with 0 attempts. Before the eviction-drop fix 2 of 3 runs failed (`ReadError`) |
+| P0 acquire on a free GPU (voice baseline) | 0.52 / 0.66 / 0.58 s |
+| P0 acquire while a memory job holds the GPU | 1.9-2.1 s (Core evicts our model first). The extra wait is about 1.4 s, once per voice session start |
+Not measured: TTS `/generate`. OmniVoice needs the owner to accept its licence in the Model Catalogue (HTTP 403
+`model_licence_required`); I did not accept it. NFR-08's "under 5% latency regression while memory works" therefore has the
+lease-level evidence above but no end-to-end speech timing. Because the memory worker never runs while a P0 lease exists
+and yields within ~2 s, the regression is bounded by that 1.4 s start-up delay, not by contention.
+
+## EXT with the real 4B observer (strict lexical proxy; gates recall >= 0.85, hallucination <= 0.03)
+| Run | recall | hallucination | note |
+|---|---|---|---|
+| first run, 4 sessions, original prompt | 0.52 | 0.14 | |
+| seed 1, 12 sessions, final code | **0.9365** | 0.0317 | 2 of 63 items unsupported; the gate allows 1 |
+| seed 2, 12 sessions, final code (capture run, same code path) | 0.886 (0.943 at 0.5) | 0.0 | one session produced nothing usable after retries |
+| seed 3, 12 sessions, final code | **0.984** | 0.0758 | 5 of 66 items flagged by the proxy |
+So recall passes on three seeds, **hallucination does not reliably meet 0.03**. Inspecting seed 3's flagged items: they are
+paraphrases ("Zipkin was selected ... due to its permissive license", "The user chose Rclone ... due to its simplicity")
+where the model added a justification word that is in the session only as a different phrase. The proxy counts
+them as unsupported; a judged metric would likely not. This stays open as a measured limitation: the proxy cannot tell a
+paraphrase from an invention, and tightening the model further would trade recall for it.
+
+## cli-bridge, dev-kit
+* cli-bridge: the live memory instance captured the owner's 5 real jobs without spending any quota: 5 streams (3 closed,
+  2 abandoned), 40 events, 2 command-ledger rows (counts only; content was not read).
+* Dev-kit proxy patch (`tests/e2e/test_devkit_proxy.py`, real `csc` compile of the real file + a real memory server + a mock
+  Ollama): 4 chat requests of a tool-using conversation produce exactly `user, tool_call, tool_result, assistant, user` once
+  each in `dev/<project>`, the shell call reaches the command ledger, repeats add nothing, and the proxy still answers in under
+  3 s with the memory server killed.
+
+## Suite
+Full non-live suite on the final code (kill test excluded): **472 passed**, 0 failed (463 before this work + 9 new: coverage check 4, generation options 1, eviction-drop 3, dev-kit proxy 1). The 1,000-trial kill test result (0 acked events lost, 0 duplicates) stands from commit `a78728d`.

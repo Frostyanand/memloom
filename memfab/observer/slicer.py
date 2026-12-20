@@ -84,7 +84,8 @@ def _local(ts: str, tz) -> str:
 
 
 def build_slice(conn: sqlite3.Connection, stream_id: str, *, max_tokens: int, cfg, recent_n: int | None = None,
-                header_budget: int = 600, after_seq: int | None = None, upto_seq: int | None = None) -> Slice | None:
+                header_budget: int = 600, after_seq: int | None = None, upto_seq: int | None = None,
+                max_events: int | None = None) -> Slice | None:
     """`after_seq`/`upto_seq` select a seq range (upgrade pass: upgraded_seq < seq <= observed_seq); by default the
     slice starts after the observed cursor."""
     st = conn.execute("SELECT * FROM stream WHERE stream_id=?", (stream_id,)).fetchone()
@@ -97,7 +98,12 @@ def build_slice(conn: sqlite3.Connection, stream_id: str, *, max_tokens: int, cf
         rows = [r for r in rows if "thinking" not in (r["flags"] or "").split(",")]
     if not rows:
         return None
+    more_after = False
+    if max_events and len(rows) > max_events:       # a retry after an incomplete answer: fewer events per call
+        cut = max_events + 1 if rows[max_events - 1]["role"] in ("user", "voice_user") else max_events
+        rows, more_after = rows[:cut], True
     chosen, remaining = pick_events(rows, max_tokens)
+    remaining = remaining or more_after
     if not chosen:
         return None
     tz = timeutil.get_tz(cfg.time.timezone)

@@ -141,3 +141,12 @@ def test_deadline_truncates_and_the_next_night_resumes_where_it_stopped(rig):
     run_id = rig.svc.sleep.start()                       # the next night starts with the carried jobs
     st = json.loads(rig.svc.db.query_one("SELECT v FROM kv WHERE k='sleep_state'")["v"])
     assert st["jobs"][0] == "fidelity" and st["run_id"] == run_id
+
+
+def test_generation_options_are_capped_and_a_retry_samples_with_a_new_seed(rig):
+    svc = rig.svc
+    first = svc.observer.gen_options(2, {})
+    assert first["temperature"] == 0 and first["seed"] == 42 and first["num_predict"] == 3000
+    retry = svc.observer.gen_options(2, {"_fails": {"2": 1}})
+    assert retry["temperature"] == 0.2 and retry["seed"] == 43 and retry["num_predict"] == 3000
+    assert svc.observer.gen_options(1, {"_fails": {"2": 3}})["temperature"] == 0      # failures at another gear do not count

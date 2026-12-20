@@ -133,7 +133,7 @@ class Retriever:
         self.svc = svc
         self.gaz = U.Gazetteer()
         self.df = DfCache()
-        self.reranker = None          # optional cross-encoder (Phase 2.6 bake-off; none by default)
+        self.reranker = None          # optional ONNX cross-encoder (embed/rerank.py); used only when a call asks for rerank=true
         self._emotion = None
 
     # ------------------------------------------------------------------ helpers

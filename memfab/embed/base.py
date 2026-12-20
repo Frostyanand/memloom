@@ -129,14 +129,20 @@ class OnnxEmbedder(Embedder):
         self.qp, self.dp = cfg.get("query_prefix", ""), cfg.get("doc_prefix", "")
         self.pooling = cfg.get("pooling", "mean")
         self.min_cos = float(cfg.get("min_cos", 0.35))
+        for k in ("dup_cos", "tomb_cos", "solo_cos"):          # calibrated per model by `memfab eval bakeoff`
+            if k in cfg:
+                setattr(self, k, float(cfg[k]))
         self.tok = Tokenizer.from_file(str(folder / "tokenizer.json"))
         self.tok.enable_truncation(max_length=self.max_len)
         self.tok.enable_padding()
         so = ort.SessionOptions()
         so.intra_op_num_threads = threads
         so.inter_op_num_threads = 1
-        self.sess = ort.InferenceSession(str(folder / "model.onnx"), so, providers=["CPUExecutionProvider"])
+        model = folder / cfg.get("model_file", "model.onnx")      # a model with external data keeps its original file name
+        self.sess = ort.InferenceSession(str(model), so, providers=["CPUExecutionProvider"])
         self._inputs = {i.name for i in self.sess.get_inputs()}
+        self.out_name = cfg.get("output")     # e.g. EmbeddingGemma: "sentence_embedding" (already pooled + projected)
+        self._out_idx = [o.name for o in self.sess.get_outputs()].index(self.out_name) if self.out_name else 0
 
     def embed(self, texts: list[str], kind: str = "doc") -> np.ndarray:
         if not texts:
@@ -150,8 +156,10 @@ class OnnxEmbedder(Embedder):
             feeds = {"input_ids": ids, "attention_mask": mask}
             if "token_type_ids" in self._inputs:
                 feeds["token_type_ids"] = np.zeros_like(ids)
-            hid = self.sess.run(None, {k: v for k, v in feeds.items() if k in self._inputs})[0]
-            if self.pooling == "cls":
+            hid = self.sess.run(None, {k: v for k, v in feeds.items() if k in self._inputs})[self._out_idx]
+            if self.out_name:
+                v = hid
+            elif self.pooling == "cls":
                 v = hid[:, 0, :]
             else:
                 m = mask[:, :, None].astype(np.float32)
@@ -161,7 +169,7 @@ class OnnxEmbedder(Embedder):
         return np.concatenate(out)
 
 
-PREFERRED = ("bge-m3-int8", "embeddinggemma-300m-int8", "bge-small-en-v1.5-int8")
+PREFERRED = ("embeddinggemma-300m-q4", "bge-m3-int8", "bge-small-en-v1.5-int8")   # order = Phase-4 bake-off result
 
 
 def load_embedder(name: str, models_dir: Path, *, threads: int = 2) -> tuple[Embedder, str]:
@@ -174,7 +182,13 @@ def load_embedder(name: str, models_dir: Path, *, threads: int = 2) -> tuple[Emb
     cands = list(PREFERRED) if name == "auto" else [name]
     for c in cands:
         d = models_dir / "embedders" / c
-        if (d / "model.onnx").is_file() and (d / "tokenizer.json").is_file() and (d / "config.json").is_file():
+        mf = "model.onnx"
+        if (d / "config.json").is_file():
+            try:
+                mf = json.loads((d / "config.json").read_text(encoding="utf-8")).get("model_file", mf)
+            except ValueError:
+                pass
+        if (d / mf).is_file() and (d / "tokenizer.json").is_file() and (d / "config.json").is_file():
             try:
                 return OnnxEmbedder(d, threads), f"onnx:{c}"
             except Exception as e:  # missing runtime or bad model: degrade, never crash startup

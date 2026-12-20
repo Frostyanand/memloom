@@ -224,9 +224,14 @@ def cmd_eval(args) -> int:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out_dir = p.workspace / "eval" / "results" / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="memfab-eval-") as td:
+    import contextlib
+    with tempfile.TemporaryDirectory(prefix="memfab-eval-") as td, contextlib.ExitStack() as stack:
+        llm = None
+        if args.model:
+            from evals.real_model import core_llm
+            llm = stack.enter_context(core_llm(args.model, num_ctx=cfg.models.gear2_num_ctx))
         results = runner.run(suites, Path(td), seed=args.seed, n_projects=args.projects, scale=args.scale,
-                             embedder=args.embedder)
+                             embedder=args.embedder, llm=llm, observer_model=args.model, limit_sessions=args.sessions)
     from memfab.embed.base import load_embedder
     emb, note = load_embedder(args.embedder if args.embedder != "auto" else cfg.models.embedder, p.models_dir)
     header = f"embedder: `{emb.model_id}`" + (f" - {note}" if note else "")
@@ -339,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
     er.add_argument("--projects", type=int, default=30)
     er.add_argument("--scale", type=int, default=20000, help="items for the LAT suite (use 100000 for the gate)")
     er.add_argument("--embedder", default="auto")
+    er.add_argument("--model", help="real observer model for EXT, served through a Core Gear-2 lease (e.g. qwen3.5:4b)")
+    er.add_argument("--sessions", type=int, help="limit EXT to the first N generated sessions")
     er.set_defaults(fn=cmd_eval)
     eb = ev_sub.add_parser("bakeoff", help="compare embedders (folders under models/embedders/) on the golden QA set")
     eb.add_argument("embedders", nargs="*", default=["hash"])

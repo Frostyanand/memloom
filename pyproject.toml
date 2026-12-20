@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-onnx = ["onnxruntime>=1.20", "tokenizers>=0.20"]
+onnx = ["onnxruntime>=1.20", "tokenizers>=0.20,<1"]
 
 [project.scripts]
 memfab = "memfab.cli:main"

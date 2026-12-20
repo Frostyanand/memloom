@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import json
+import os
 import time
 from contextlib import asynccontextmanager
 
@@ -32,7 +33,7 @@ def create_app(service: MemoryService | None = None, *, workspace: str | None = 
         loop_tasks = [asyncio.create_task(_embed_loop(svc, app.state.stop_event)),
                       asyncio.create_task(_scheduler_loop(svc, app.state.stop_event))]
         tap_task = None
-        if svc.paths.fabric_root is not None and svc.cfg.core.enabled is not None:
+        if svc.paths.fabric_root is not None and svc.cfg.core.enabled is not None and os.environ.get("MEMFAB_NO_TAP") != "1":
             from memfab.taps.cli_bridge import CliBridgeTap
 
             svc.tap = CliBridgeTap(svc, svc.paths.fabric_root / "workspaces" / "cli-bridge" / "jobs")

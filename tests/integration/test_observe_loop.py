@@ -252,7 +252,7 @@ def test_worker_processes_job_and_stores_items(lv):
     rows = {r["subtype"]: r for r in lv.svc.db.query("SELECT * FROM memory")}
     assert rows["constraint"]["trust"] == "S0" and rows["constraint"]["status"] == "active"
     assert rows["constraint"]["verbatim"] == "keep the memory module under 150 MB of RAM"
-    assert rows["decision"]["trust"] == "S2" and rows["decision"]["extractor"] == "observer:qwen3.5:2b:p1.0"
+    assert rows["decision"]["trust"] == "S2" and rows["decision"]["extractor"] == "observer:qwen3.5:2b:p1.1"
     assert lv.svc.db.query_one("SELECT status FROM job")["status"] == "done"
     assert lv.svc.db.query_one("SELECT observed_seq o FROM stream")["o"] == 2
     # request details: JSON schema + CPU only options
@@ -323,6 +323,51 @@ def test_p0_during_call_aborts_and_requeues(lv):
     j = lv.svc.db.query_one("SELECT status s, attempts a FROM job")
     assert (j["s"], j["a"]) == ("queued", 0)
     assert lv.svc.db.query("SELECT 1 FROM memory") == []              # nothing half-applied
+    ol.stop(); core.stop(); api.close()
+
+
+class _DroppedByEviction(OllamaClient):
+    """Core evicted our model for a protected lease: the in-flight call dies with a connection error."""
+    core = None
+    evict = None
+
+    def chat_json(self, *a, **k):
+        from memfab.sched.llm import LlmError
+        time.sleep(0.3)
+        self.evict(self.core)
+        raise LlmError("ollama unreachable: ReadError")
+
+
+@pytest.mark.parametrize("cause", ["p0_lease", "lease_gone"])
+def test_a_connection_dropped_by_eviction_is_a_preemption_not_a_failed_attempt(lv, cause):
+    seed_session(lv)
+    ol = FakeOllama().start()
+    core = FakeCore(ol.url).start()
+    lv.svc.cfg.core.heartbeat_sec = 3600                # the monitor poll must not be what notices
+    _DroppedByEviction.core = core
+    _DroppedByEviction.evict = staticmethod(lambda c: setattr(c, "p0", True) if cause == "p0_lease" else c.acquired.clear())
+    api = ApiClient(lv.url, lv.svc.first_run_tokens["worker"])
+    w = Worker(api, cc.CoreClient(core.url), lv.svc.cfg, llm_factory=_DroppedByEviction)
+    out = w.run_once()
+    assert out.state == "preempted", out
+    j = lv.svc.db.query_one("SELECT status s, attempts a FROM job")
+    assert (j["s"], j["a"]) == ("queued", 0)                         # no attempt consumed
+    assert w.stats["preempted"] == 1 and w.stats["failed"] == 0
+    ol.stop(); core.stop(); api.close()
+
+
+def test_a_connection_error_with_no_visible_cause_still_fails_the_attempt(lv):
+    seed_session(lv)
+    ol = FakeOllama().start()
+    core = FakeCore(ol.url).start()
+    lv.svc.cfg.core.heartbeat_sec = 3600
+    _DroppedByEviction.core = core
+    _DroppedByEviction.evict = staticmethod(lambda c: None)          # nothing changed on Core's side
+    api = ApiClient(lv.url, lv.svc.first_run_tokens["worker"])
+    w = Worker(api, cc.CoreClient(core.url), lv.svc.cfg, llm_factory=_DroppedByEviction)
+    out = w.run_once()
+    assert out.state == "failed"
+    assert lv.svc.db.query_one("SELECT attempts a FROM job")["a"] == 1
     ol.stop(); core.stop(); api.close()
 
 

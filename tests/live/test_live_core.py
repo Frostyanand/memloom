@@ -1,5 +1,6 @@
 """Real Core / real Ollama / real GPU / real model. See conftest.py for how to run."""
 import json
+import os
 import threading
 import time
 
@@ -132,7 +133,7 @@ def test_real_observe_job_on_the_gpu_extracts_facts_and_releases(gpu, live_svc):
         text = " ".join(i["text"] for i in items).lower()
         assert len(items) >= 2
         assert "11442" in text or "sqlite" in text or "150" in text
-        assert all(i["extractor"] == f"observer:{GEAR2_MODEL}:p1.0" for i in items)
+        assert all(i["extractor"] == f"observer:{GEAR2_MODEL}:p1.1" for i in items)
     finally:
         w.release()
         api.close()
@@ -144,7 +145,7 @@ def test_real_p0_lease_preempts_a_running_gear2_job_within_2s(gpu, live_svc):
     lv, core = live_svc, gpu
     c = auth.Client("dev", ["dev/*"], ["dev/*"], user_facing=True)
     sid = lv.svc.open_stream(c, {"namespace": "dev/jarvis", "kind": "coding_session"})["stream_id"]
-    body = " ".join(f"Decision {i}: use component C{i} with setting S{i}={i * 7} and keep latency under {i + 10} ms." for i in range(60))
+    body = " ".join(f"Decision {i}: use component C{i} with setting S{i}={i * 7} and keep latency under {i + 10} ms." for i in range(140))
     lv.svc.log_events(c, {"events": [{"stream_id": sid, "role": "user", "content": body},
                                      {"stream_id": sid, "role": "assistant", "content": "Understood, noted all of them."}]})
     lv.svc.close_stream(c, sid)
@@ -160,7 +161,7 @@ def test_real_p0_lease_preempts_a_running_gear2_job_within_2s(gpu, live_svc):
         # wait until the model call is running, then play the audio-engine: a protected priority-95 GPU session
         for _ in range(240):
             if any(l.get("module") == "memory-fabric" for l in core.leases()) and w.llm is not None and w.stats["done"] == 0:
-                time.sleep(4.0)                                         # the call is in flight
+                time.sleep(float(os.environ.get("MEMFAB_LIVE_P0_DELAY", "1.0")))   # the call is in flight
                 break
             time.sleep(0.25)
         box["t"] = time.monotonic()
@@ -169,6 +170,7 @@ def test_real_p0_lease_preempts_a_running_gear2_job_within_2s(gpu, live_svc):
                 "POST", "/v1/runtime/acquire",
                 {"module": "memfab-live-p0", "engine": "gpu-slot", "priority": 95, "vram_est_mb": 2700, "ram_est_mb": 500,
                  "min_ram_mb": 0, "ttl_sec": 60, "runtime_preference": "gpu"}, timeout=60)
+            box["p0_acquire_sec"] = round(time.monotonic() - box["t"], 3)
         except Exception as e:                                          # noqa: BLE001
             box["p0_err"] = repr(e)
 
@@ -179,7 +181,7 @@ def test_real_p0_lease_preempts_a_running_gear2_job_within_2s(gpu, live_svc):
     th.join(timeout=70)
     try:
         record("real_p0_preempt", outcome=out.state, detail=out.detail, p0=bool(box.get("p0")), p0_err=box.get("p0_err"),
-               seconds_from_p0_to_worker_return=round(t_done - box.get("t", t_done), 2),
+               seconds_from_p0_to_worker_return=round(t_done - box.get("t", t_done), 2), p0_acquire_sec=box.get("p0_acquire_sec"),
                in_worker_abort_release_sec=w.stats["last_release_sec"])
         assert box.get("p0") and not box.get("p0_err"), box
         assert out.state == "preempted", out
@@ -210,3 +212,19 @@ def test_scheduler_real_idle_predicate_against_the_real_core(core, live_svc):
         assert 2 not in st["gears"] and st["gear2"]["reasons"][0].startswith("other_leases")
     else:
         assert st["gear2"]["reasons"] in ([], ) or all(not r.startswith("other_leases") for r in st["gear2"]["reasons"])
+
+
+def test_p0_acquire_time_on_a_free_gpu_is_the_baseline_for_the_voice_regression(gpu):
+    """NFR-08: what a live-voice session waits for its GPU lease when memory is idle (compare with real_p0_preempt)."""
+    secs = []
+    for _ in range(3):
+        t = time.monotonic()
+        lease = gpu._call("POST", "/v1/runtime/acquire", {"module": "memfab-live-p0", "engine": "gpu-slot", "priority": 95,
+                                                           "vram_est_mb": 2700, "ram_est_mb": 500, "min_ram_mb": 0, "ttl_sec": 60,
+                                                           "runtime_preference": "gpu"}, timeout=60)
+        secs.append(round(time.monotonic() - t, 3))
+        lid = (lease.get("lease") or lease).get("lease_id")
+        gpu._call("POST", "/v1/runtime/release", {"lease_id": lid, "module": "memfab-live-p0", "unload": True}, timeout=60)
+        time.sleep(1.0)
+    record("p0_acquire_baseline_free_gpu", seconds=secs)
+    assert max(secs) < 5.0
