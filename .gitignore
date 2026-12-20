@@ -1,5 +1,5 @@
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 .python/
 workspace/
@@ -9,5 +9,9 @@ models/
 *.db-shm
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.cache/
+.tmp/
 *.egg-info/
 evals/public/data/
+.coverage

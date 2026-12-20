@@ -38,7 +38,7 @@ build-backend = "setuptools.build_meta"
 include = ["memfab*"]
 
 [tool.setuptools.package-data]
-memfab = ["default_config.toml", "observer/prompts/*.md", "store/migrations/*.sql"]
+memfab = ["default_config.toml", "prompts/*.md", "embed/emotion_seeds.json", "ui/*", "store/migrations/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
