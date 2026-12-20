@@ -214,6 +214,10 @@ class Scheduler:
                            for g in gears)
                        for row in svc.db.query("SELECT kind, privacy, min_gear, max_gear FROM job WHERE status='queued' "
                                                "ORDER BY priority DESC LIMIT 200"))
+        if not runnable and vs is not None:
+            runnable = any(any(row["min_gear"] <= g <= row["max_gear"] and g != 3 for g in gears)
+                           for row in vs.db.query("SELECT kind, privacy, min_gear, max_gear FROM job WHERE status='queued' "
+                                                  "ORDER BY priority DESC LIMIT 200"))
         if runnable and not self.state["pause"] and cfg.worker.spawn and not self.worker_running():
             self.spawn_worker()
         self.state["worker"] = "running" if self.worker_running() else "stopped"

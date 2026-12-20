@@ -256,9 +256,9 @@ async function openTask(id) {
       t.intent ? el("div", {}, t.intent) : null,
       el("h2", {}, "Plan"),
       ...(t.plan || []).map(s => el("div", {}, (s.status === "done" ? "☑ " : s.step_id === t.current_step ? "▶ " : "☐ ") + s.title)),
-      el("h2", {}, "Todos"), ...(t.todos || []).map(x => el("div", {}, (x.status === "done" ? "☑ " : "☐ ") + x.text)),
-      el("h2", {}, "Blockers"), ...(t.blockers || []).map(x => el("div", {}, x.text || JSON.stringify(x))),
-      el("h2", {}, "Open errors"), ...(t.open_errors || []).map(x => el("pre", {}, x.signature_text || x.error_text || JSON.stringify(x))),
+      el("h2", {}, "Todos"), ...(t.todos || (t.items || []).filter(x => x.kind === "todo" || x.kind === "next_step")).map(x => el("div", {}, (x.status === "done" ? "☑ " : "☐ ") + x.text)),
+      el("h2", {}, "Blockers"), ...(t.blockers || (t.items || []).filter(x => x.kind === "blocker")).map(x => el("div", {}, x.text || JSON.stringify(x))),
+      el("h2", {}, "Open errors"), ...(t.open_errors || []).map(x => el("pre", {}, x.first_line || x.signature || x.signature_text || x.error_text || JSON.stringify(x))),
       el("h2", {}, "Files touched"), ...(t.artifacts || t.files || []).map(a => meta(a.path + " · " + (a.action || ""))),
       el("h2", {}, "Handoffs"), ...(t.handoffs || []).map(x => meta(`${x.from_module} → ${x.to_module} ${x.note || ""}`)));
   } catch (e) { fill(d, el("div", { class: "err" }, e.message)); }

@@ -118,6 +118,7 @@ def erase_in_store(store, mem_id: str, *, cascade: bool = True, who: str = "owne
             v = conn.execute("SELECT 1 FROM sqlite_master WHERE name='raw_event'").fetchone()
             if v:
                 conn.execute("DELETE FROM raw_event WHERE event_id=?", (eid,))
+                conn.execute("DELETE FROM turn_vec WHERE event_id=?", (eid,))
         for ref, _eid in blobs:                                    # shared only through a content hash: keep if still referenced
             if conn.execute("SELECT 1 FROM event_index WHERE blob_ref=? LIMIT 1", (ref,)).fetchone() is None:
                 state.setdefault("blobs", []).append(ref)

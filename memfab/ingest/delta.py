@@ -26,6 +26,7 @@ class _Buf:
 class DeltaAssembler:
     def __init__(self, clock=time.monotonic):
         self._buf: dict[tuple[str, str], _Buf] = {}
+        self._seq: dict[tuple[str, str], int] = {}
         self._lock = threading.Lock()
         self._clock = clock
 
@@ -47,11 +48,16 @@ class DeltaAssembler:
 
     def _pop(self, key) -> dict:
         b = self._buf.pop(key)
+        idx = self._seq.get(key, 0)
+        self._seq[key] = idx + 1
         meta = dict(b.meta)
         meta["message_id"] = b.message_id
         meta["assembled_from_deltas"] = True
+        if idx > 0:
+            meta["delta_chunk"] = idx
+        idem = f"delta:{b.message_id}" if idx == 0 else f"delta:{b.message_id}:{idx}"
         return {"stream_id": b.stream_id, "role": b.role, "kind": "message", "content": "".join(b.parts),
-                "ts": b.first_ts, "meta": meta, "idem_key": f"delta:{b.message_id}", "module": b.module,
+                "ts": b.first_ts, "meta": meta, "idem_key": idem, "module": b.module,
                 "_user_facing": b.user_facing}
 
     def flush_stream(self, stream_id: str) -> list[dict]:

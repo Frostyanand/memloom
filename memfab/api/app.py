@@ -420,11 +420,17 @@ async def _maintenance(svc: MemoryService, stop: asyncio.Event) -> None:
             await asyncio.sleep(1.0)
             tick += 1
             await loop.run_in_executor(None, svc.ingest.flush_deltas)
+            vs = svc.vault.stack if getattr(svc, "vault", None) is not None else None
+            if vs is not None:
+                await loop.run_in_executor(None, vs.ingest.flush_deltas)
             if tick % 30 == 0:
                 await loop.run_in_executor(None, svc.drain_spool)
             if tick % 3600 == 0:
                 await loop.run_in_executor(None, svc.close_idle_streams)
                 await loop.run_in_executor(None, svc.db.checkpoint)
+                if vs is not None:
+                    await loop.run_in_executor(None, vs.close_idle_streams)
+                    await loop.run_in_executor(None, vs.db.checkpoint)
             from memfab import timeutil
             day = timeutil.now().strftime("%Y%m%d")
             if tick % 600 == 0 and day != last_backup_day:
@@ -443,6 +449,9 @@ async def _embed_loop(svc: MemoryService, stop: asyncio.Event) -> None:
         try:
             await asyncio.sleep(1.0)
             await loop.run_in_executor(None, svc.embed.run_once)
+            vs = svc.vault.stack if getattr(svc, "vault", None) is not None else None
+            if vs is not None:
+                await loop.run_in_executor(None, vs.embed.run_once)
         except asyncio.CancelledError:
             break
         except Exception:

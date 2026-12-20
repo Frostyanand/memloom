@@ -260,6 +260,11 @@ class MemoryService:
         for to_vault, items in groups.items():
             if not items:
                 continue
+            if to_vault:
+                for _, ev in items:
+                    ns = (ev.get("stream") or {}).get("namespace") or "buddy"
+                    if not client.can_write(ns):
+                        raise scope_denied(f"client {client.client_id!r} may not write namespace {ns!r}", namespace=ns)
             target = self.vault.require() if to_vault else self
             res = target.ingest.ingest(client, {"events": [e for _, e in items]})
             for (i, _), r in zip(items, res["results"]):
@@ -688,22 +693,51 @@ class MemoryService:
         return res
 
     # ------------------------------------------------------------------ blocks
+    def _can_read_block(self, client: Client, scope: str) -> bool:
+        if client.can_admin or scope == "global":
+            return True
+        if scope.startswith("preamble:"):
+            sid = scope.split(":", 1)[1]
+            row = self.db.query_one("SELECT namespace FROM stream WHERE stream_id=?", (sid,))
+            return bool(row and client.can_read(row["namespace"]))
+        return client.can_read(scope)
+
     def get_blocks(self, client: Client, scope: str | None = None) -> list[dict]:
         q, p = "SELECT block_id, scope, label, text, char_limit, locked, version, updated_by, updated_at FROM block", ()
         if scope:
             q += " WHERE scope=?"
             p = (scope,)
-        return [dict(r) for r in self.db.query(q, p)]
+        out = [dict(r) for r in self.db.query(q, p) if self._can_read_block(client, r["scope"])]
+        vs = self.vault.stack
+        if vs is not None and (client.can_admin or client.can_read("buddy")):
+            vq, vp = "SELECT block_id, scope, label, text, char_limit, locked, version, updated_by, updated_at FROM block", ()
+            if scope:
+                vq += " WHERE scope=?"
+                vp = (scope,)
+            seen = {(b["scope"], b["label"]) for b in out}
+            for r in vs.db.query(vq, vp):
+                if (r["scope"], r["label"]) not in seen and self._can_read_block(client, r["scope"]):
+                    out.append(dict(r))
+        return out
 
     def put_block(self, client: Client, block_id: str, text: str) -> dict:
-        row = self.db.query_one("SELECT * FROM block WHERE block_id=?", (block_id,))
+        vs = self.vault.stack
+        target, row = self, None
+        if vs is not None:
+            vrow = vs.db.query_one("SELECT * FROM block WHERE block_id=?", (block_id,))
+            if vrow is not None:
+                target, row = vs, vrow
+        if row is None:
+            row = self.db.query_one("SELECT * FROM block WHERE block_id=?", (block_id,))
         if row is None:
             raise not_found("block", block_id=block_id)
         if row["locked"] and not (client.user_facing and client.can_admin):
             raise scope_denied("block is locked: only the owner (UI) may change it")
-        return self.db.write(lambda c: blockstore.upsert(c, row["scope"], row["label"], text,
-                                                         char_limit=row["char_limit"], locked=bool(row["locked"]),
-                                                         updated_by=client.client_id))
+        if not client.can_admin and not client.can_write(row["scope"]):
+            raise scope_denied(f"write on block scope {row['scope']!r} denied")
+        return target.db.write(lambda c: blockstore.upsert(c, row["scope"], row["label"], text,
+                                                           char_limit=row["char_limit"], locked=bool(row["locked"]),
+                                                           updated_by=client.client_id))
 
     # ------------------------------------------------------------------ views, stats, health, backup
     def render_views(self) -> list[str]:

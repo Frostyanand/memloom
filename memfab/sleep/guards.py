@@ -137,13 +137,15 @@ def revert(svc, run_id: str, *, status: str = "reverted") -> dict:
     touched: set[str] = set()
     deleted: list[tuple[str, int | None]] = []
 
-    def _w(conn):
-        run = conn.execute("SELECT status FROM run WHERE run_id=?", (run_id,)).fetchone()
-        if run is None:
-            return {"reverted": 0, "error": "unknown run"}
-        if run["status"] == "reverted":
-            return {"reverted": 0, "already": True}
+    def _replay(target, conn, update_run: bool) -> dict:
+        if update_run:
+            run = conn.execute("SELECT status FROM run WHERE run_id=?", (run_id,)).fetchone()
+            if run is None:
+                return {"reverted": 0, "error": "unknown run"}
+            if run["status"] == "reverted":
+                return {"reverted": 0, "already": True}
         rows = conn.execute("SELECT * FROM change_log WHERE run_id=? ORDER BY change_id DESC", (run_id,)).fetchall()
+        touched, deleted = set(), []
         n = 0
         for ch in rows:
             tbl, key = ch["tbl"], json.loads(ch["row_key"])
@@ -172,12 +174,20 @@ def revert(svc, run_id: str, *, status: str = "reverted") -> dict:
                              list(before.values()))
             n += 1
         conn.execute("DELETE FROM change_log WHERE run_id=?", (run_id,))
-        conn.execute("UPDATE run SET status=?, finished_at=COALESCE(finished_at, ?) WHERE run_id=?",
-                     (status, timeutil.now_iso(), run_id))
-        _repair_derived(svc, conn, touched, deleted)
+        if update_run:
+            conn.execute("UPDATE run SET status=?, finished_at=COALESCE(finished_at, ?) WHERE run_id=?",
+                         (status, timeutil.now_iso(), run_id))
+        _repair_derived(target, conn, touched, deleted)
         return {"reverted": n, "items": len(touched)}
 
-    return svc.db.write(_w)
+    res = svc.db.write(lambda conn: _replay(svc, conn, True))
+    vs = svc.vault.stack if getattr(svc, "vault", None) is not None else None
+    if vs is not None:
+        vres = vs.db.write(lambda conn: _replay(vs, conn, False))
+        res["reverted"] += vres["reverted"]
+        res["items"] += vres["items"]
+        res["vault_reverted"] = vres["reverted"]
+    return res
 
 
 def _repair_derived(svc, conn, touched: set[str], deleted: list[tuple[str, int | None]]) -> None:
