@@ -3,7 +3,7 @@ import pytest
 from memfab import config, timeutil
 from memfab.store import db as dbm, memory as M, retention as R, tags as T
 
-CFG = config.load_config(None, env={})
+CFG = config.load_config(None, env={"MEMFAB_OBSERVER__MIN_GROUNDING": "0"})
 
 
 @pytest.fixture

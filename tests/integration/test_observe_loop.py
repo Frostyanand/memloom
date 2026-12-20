@@ -14,7 +14,7 @@ from memfab.store import jobs as J
 from tests.conftest import Http, Live
 from tests.fakes.servers import FakeCore, FakeOllama
 
-CFG = config.load_config(None, env={})
+CFG = config.load_config(None, env={"MEMFAB_OBSERVER__MIN_GROUNDING": "0"})
 
 
 def good_item(text, evidence=("e1",), **kw):

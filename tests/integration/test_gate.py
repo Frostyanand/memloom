@@ -7,7 +7,7 @@ from memfab import auth, config
 from memfab.observer import gate, schema as sch
 from memfab.store import memory as M, tags as T
 
-CFG = config.load_config(None, env={})
+CFG = config.load_config(None, env={"MEMFAB_OBSERVER__MIN_GROUNDING": "0"})
 
 
 def item(**kw):
@@ -393,3 +393,22 @@ def test_json_schema_consistent_with_pydantic():
     fb = sch.json_schema(nullable_enum_fallback=True)
     assert "enum" not in fb["properties"]["items"]["items"]["properties"]["emotion_label"]
     json.dumps(js)
+
+
+def test_an_item_not_worded_from_the_slice_is_dropped_as_ungrounded(gi_env=None):
+    """Grounding floor: a paraphrase that adds words the session never used is not stored (default 0.6)."""
+    import re as _re
+    from memfab.observer import gate as G
+
+    class Conn:
+        def execute(self, q, ids):
+            class R(dict):
+                pass
+            return [R(filtered_text="We decided to use Zipkin for tracing because it is free software.")]
+
+    class GI:
+        slice_map = {"e1": "ev1"}
+
+    assert G._grounded(Conn(), GI, "Zipkin was chosen for fast tracing pipelines", 0.6) is False   # 2 of 5 content words present
+    assert G._grounded(Conn(), GI, "Use Zipkin for tracing because it is free", 0.6) is True
+    assert G._grounded(Conn(), GI, "Zipkin was selected due to its permissive license", 0.6) is False

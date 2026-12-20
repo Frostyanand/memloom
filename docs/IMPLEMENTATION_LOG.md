@@ -295,6 +295,8 @@ and the loader silently fell back to the hash embedder; found when the bake-off 
   an **incompleteness check** (the first answer per gear is rejected if >= 3 user decision cues exist and fewer than half are
   covered by citations or decision items; the second answer is always accepted) and a retry that shows only 8 events.
   Incomplete answers are failures of kind `incomplete` and use the normal escalation ladder.
+* **Grounding floor** `observer.min_grounding = 0.6` (gate step 2b, drop reason `ungrounded`); `Lab` now defaults to the hash
+  embedder so scripted eval tests stay fast and deterministic (real-model runs choose `auto`).
 * **`MEMFAB_NO_TAP=1`** switches off the cli-bridge tap, so tests and eval servers never read the owner's real job folders.
 * **Dev-kit proxy patch (other repo, uncommitted for review).** `Portable_Agentic-dev-kit/scripts/src/OllamaToolProxy.cs`
   gained an optional `MemFab` class (about 300 lines, one call site). It reads the whole conversation that every request

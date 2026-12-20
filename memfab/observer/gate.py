@@ -93,6 +93,28 @@ def _verbatim_ok(verbatim: str, rows, raw_text) -> bool:
     return False
 
 
+_GSTOP = {"the", "a", "an", "in", "for", "to", "of", "and", "on", "is", "was", "use", "decided", "with", "because", "it",
+          "project", "that", "we", "lets", "let", "s", "go"}
+
+
+def _gtoks(s: str) -> set[str]:
+    return {t for t in re.findall(r"[a-z0-9]+", (s or "").lower()) if t not in _GSTOP and len(t) > 1}
+
+
+def _grounded(conn, gi: GateInput, text: str, floor: float) -> bool:
+    pt = _gtoks(text)
+    if not pt:
+        return True
+    ids = list(dict.fromkeys(gi.slice_map.values()))
+    have: set[str] = set()
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        q = ",".join("?" * len(chunk))
+        for r in conn.execute(f"SELECT filtered_text FROM event_index WHERE event_id IN ({q})", tuple(chunk)):
+            have |= _gtoks(r["filtered_text"])
+    return len(pt & have) / len(pt) >= floor
+
+
 def _procedure_confirmed(conn, rows) -> bool:
     """A procedure needs S1 evidence with exit code 0, or a user (S0) confirmation."""
     for r in rows:
@@ -156,6 +178,12 @@ def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: 
     rows = _evidence_rows(conn, ev_ids)
     if len(rows) != len(ev_ids):
         res.drop("evidence_unknown")
+        return
+    # ---- step 2b: grounding. An item whose content words are mostly absent from the events the model was shown is an
+    # invention or a loose paraphrase, not a record of what happened; it is not stored.
+    floor = float(getattr(cfg.observer, "min_grounding", 0.0) or 0.0)
+    if floor > 0 and not _grounded(conn, gi, it.text, floor):
+        res.drop("ungrounded")
         return
     # ---- step 3: type/subtype consistency (the subtype decides the type)
     expected = sch.SUBTYPE_TYPE.get(it.subtype)

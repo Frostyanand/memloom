@@ -21,7 +21,7 @@ from tests.conftest import Live
 from tests.fakes.servers import FakeCloudRouter, FakeCore, FakeOllama
 from tests.integration.test_observe_loop import good_item, obs
 
-CFG = config.load_config(None, env={})
+CFG = config.load_config(None, env={"MEMFAB_OBSERVER__MIN_GROUNDING": "0"})
 
 
 # ------------------------------------------------------------------------------ idle predicate (pure)

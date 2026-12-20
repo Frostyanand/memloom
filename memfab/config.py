@@ -94,6 +94,7 @@ class Observer(_S):
     include_thinking: bool = False
     buddy_trigger_turns: int = 6
     max_attempts_local: int = 2
+    min_grounding: float = 0.6        # share of an item's content words that must appear in the slice it was read from (0 = off)
 
 
 class Worker(_S):

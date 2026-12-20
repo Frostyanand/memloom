@@ -44,7 +44,7 @@ class Stack:
 
     def __init__(self, ws: Path):
         self.ws = ws
-        self.cfg = _config.load_config(None, env={})
+        self.cfg = _config.load_config(None, env={"MEMFAB_OBSERVER__MIN_GROUNDING": "0"})   # scripted outputs are not worded from the slice
         _db.migrate(ws / "memory.db")
         self.db = _db.Database(ws / "memory.db")
         self.raw = RawStore(ws, durability="flush")
@@ -87,7 +87,7 @@ class Http:
         mod = tmp / "mod"
         mod.mkdir()
         p = _paths.resolve(module_dir=mod, env={}, workspace_override=str(tmp / "ws"))
-        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", **(env or {})})
+        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", "MEMFAB_OBSERVER__MIN_GROUNDING": "0", **(env or {})})
         self.svc = MemoryService(p, cfg)
         self.app = create_app(self.svc)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
@@ -125,7 +125,7 @@ class Live:
         mod.mkdir(exist_ok=True)
         self.workspace = tmp / "ws"
         p = _paths.resolve(module_dir=mod, env={}, workspace_override=str(self.workspace))
-        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", "MEMFAB_SLEEP__AUTO_START": "false",
+        cfg = _config.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", "MEMFAB_SLEEP__AUTO_START": "false", "MEMFAB_OBSERVER__MIN_GROUNDING": "0",
                                                        "MEMFAB_SLEEP__NIGHT_WINDOW": "none"})
         self.svc = MemoryService(p, cfg)
         self.app = create_app(self.svc)

@@ -60,6 +60,7 @@ recent_obs_in_prompt = 20
 include_thinking = false
 buddy_trigger_turns = 6
 max_attempts_local = 2
+min_grounding = 0.6
 
 [worker]
 spawn = true

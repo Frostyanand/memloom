@@ -68,7 +68,7 @@ def _mean(xs) -> float:
 class Lab:
     """A throw-away standalone service over a temp workspace, with a simulated clock."""
 
-    def __init__(self, root: Path, *, embedder: str = "auto", env: dict | None = None):
+    def __init__(self, root: Path, *, embedder: str = "hash", env: dict | None = None):
         self.root = Path(root)
         mod = self.root / "mod"
         mod.mkdir(parents=True, exist_ok=True)
@@ -76,7 +76,7 @@ class Lab:
             mod = Path(__file__).resolve().parent.parent      # real module dir: models/embedders/<name> lives there
         p = pathsmod.resolve(module_dir=mod, env={}, workspace_override=str(self.root / "ws"))
         cfg = cfgmod.load_config(None, env={"MEMFAB_SERVER__DURABILITY": "flush", "MEMFAB_CORE__ENABLED": "false",
-                                            "MEMFAB_MODELS__EMBEDDER": embedder, **(env or {})})
+                                            "MEMFAB_MODELS__EMBEDDER": embedder, "MEMFAB_OBSERVER__MIN_GROUNDING": "0", **(env or {})})
         self.svc = MemoryService(p, cfg)
         self.now = timeutil.parse_iso(BASE_DAY)
         timeutil.set_clock(lambda: self.now)
@@ -594,7 +594,7 @@ def run(suites: list[str], workdir: Path, *, seed: int = 1, n_projects: int = 30
 
     def lab_for(name: str) -> Lab:
         lab = Lab(workdir / name, embedder=embedder,
-                  env={"MEMFAB_MODELS__OBSERVER_GEAR1": observer_model} if observer_model and name == "ext" else None)
+                  env={"MEMFAB_MODELS__OBSERVER_GEAR1": observer_model, "MEMFAB_OBSERVER__MIN_GROUNDING": "0.6"} if observer_model and name == "ext" else None)
         labs.append(lab)
         return lab
 
