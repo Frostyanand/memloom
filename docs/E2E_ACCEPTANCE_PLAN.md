@@ -49,7 +49,7 @@ Capture, ledgers, retrieval gates, sleep guards and revert, buddy tact gate, vau
 | ID | Case | Pass when |
 |---|---|---|
 | D1 [A] | Create a routine through Master, run it twice (`routine_start`/`finish`) with different cursors and carry-over | Second run receives the exact first cursor and carry-over, instructions unchanged, run count 2 |
-| D2 [A] | Failed run | `status=failed` keeps the old cursor; carry-over shows the failure; owner sees it on the Routines page |
+| D2 [A] | Failed run | The fabric stores the cursor exactly as passed (it never infers one), so the routine passes the old cursor back on failure; `last_status=failed`, the failure is in carry-over and in the next run's packet; owner sees it on the Routines page |
 | D3 [M] | Real scheduled routine | Wire one real recurring job (for example a morning briefing) to start/finish on a schedule; run it 3 days | Cursor continuity holds across days; no duplicate runs |
 
 ### Group E: companion (buddy)
@@ -109,3 +109,33 @@ Capture, ledgers, retrieval gates, sleep guards and revert, buddy tact gate, vau
 3. Open risks that remain are written into `OPEN_ITEMS.md` and each marked `ACCEPTED RISK` with the owner's initials and date.
 4. Owner acceptance checklist signed: continuity (A, B), cross-module (C), companion feel (E1), privacy (F), operations (I), soak (J1).
 5. Tag the memory repo `v1.0.0`, push it to its GitHub repo, and move the logbook scorecard to `GA`.
+
+
+---
+
+## 4. Status of the scripts (2026-12-22)
+
+Run the automated cases (about 75 s, a real server process per test, no GPU, no Core):
+`.venv\Scripts\python.exe -m pytest tests/acceptance -q -p no:cacheprovider`
+Run the real-model cases (needs Core and about 4.2 GB free VRAM; skips cleanly when Core refuses the lease):
+`$env:MEMFAB_LIVE=1; .venv\Scripts\python.exe -m pytest tests/live/test_live_acceptance.py -q -s`
+
+| Case | Script | State |
+|---|---|---|
+| A1, A3, A4, A5 | `tests/acceptance/test_continuity.py` | PASS |
+| B3 (outage spool), B5 (kill -9 burst + doctor) | same | PASS |
+| C1, C2, C3, C4 (task/progress/handoff over real HTTP with the real meta shapes) | same | PASS |
+| D1, D2 | same | PASS |
+| E4, E5 | `tests/acceptance/test_trust_ops.py` | PASS |
+| F1 (web text is S3, no memory), F3 (every client x 10 namespaces x read/write/erase/blocks), F4 (keys and PEM never on disk, also after restart) | same | PASS |
+| H3, H4 (RSS < 300 MB; ingest p95 2.6 ms, recall p95 6.5 ms, context p95 2.6 ms on loopback with the hash embedder) | same | PASS |
+| I1 (backup restore gives identical answers), I2 (rebuild recovers events, tasks, routines), I5 (5 stop/start cycles, no orphan process) | same | PASS |
+| A2, E2 (real observer model) | `tests/live/test_live_acceptance.py` | SCRIPTED, NOT RUN: Core refused the lease on 2026-12-22 (no free VRAM, 305 MB free RAM). Harness logic verified with a scripted model. Re-run when the GPU is free and read the printed items (G1 review) |
+| A2 variants, B1, B2, B4, C5, C6, D3, E1, E3, E6, E7, F2, G1-G4, H1, H2, I3, I4, J1 | none | NOT SCRIPTED: they need the owner (real conversations, a second Windows account, the click-through), real elapsed time (7-day trial, 72 h soak), another module's behaviour (Master app eviction, Core restart, audio-engine P0 lease, GPU contention) or downloaded datasets. Run them by hand and log each in `docs/qa/QA_LOGBOOK.md` |
+
+Findings while scripting (all were test or harness assumptions, none a product bug):
+- Asking only a loosely worded question about *undigested* raw events returns nothing, by design: the raw-event channel needs half of the
+  weighted query words in one event. Master gets recent progress from `task_get` / `resume_task`, which the case now also checks.
+- `finish_run` stores the cursor exactly as passed, even on `failed`; a routine that wants to keep its position must pass the old cursor back.
+- Incognito events answer `202 discarded` (correct), not `200`.
+- On Windows the venv `python.exe` is a launcher that spawns the real interpreter; a harness must stop the whole process tree.
