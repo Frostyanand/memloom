@@ -16,7 +16,7 @@ from memfab.observer import schema as sch
 from memfab.store import memory as M, tags as tagstore
 
 S0_REQUIRED = {"constraint", "preference", "user_priority", "correction", "boundary"}
-BRIDGE_SUBTYPES = {"life_event", "user_state", "commitment", "relationship", "preference", "user_fact", "goal",
+BRIDGE_SUBTYPES = {"life_event", "user_state", "commitment", "relationship", "preference", "user_fact", "goal", "user_priority",
                    "emotional_event", "autobiographical", "boundary"}
 FUTURE_OK = {"commitment", "goal", "life_event"}
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -101,6 +101,26 @@ def _gtoks(s: str) -> set[str]:
     return {t for t in re.findall(r"[a-z0-9]+", (s or "").lower()) if t not in _GSTOP and len(t) > 1}
 
 
+_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def _date_tokens(ts: str) -> set[str]:
+    """The observer prompt asks the model to turn "Monday" or "next month" into an absolute date. Those words are derived from the event
+    time, not invented, so the calendar window around each event (2 days back to 35 days ahead) counts as grounded.
+    A date far from the event (an invented year or month) is still ungrounded."""
+    try:
+        d0 = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).date()
+    except ValueError:
+        return set()
+    out = set(_DAYS)
+    for k in range(-2, 36):
+        d = d0 + timedelta(days=k)
+        suf = "th" if 10 <= d.day % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10, "th")
+        out |= {_MONTHS[d.month - 1], str(d.day), f"{d.day}{suf}", str(d.year)}
+    return out
+
+
 def _grounded(conn, gi: GateInput, text: str, floor: float) -> bool:
     pt = _gtoks(text)
     if not pt:
@@ -110,8 +130,12 @@ def _grounded(conn, gi: GateInput, text: str, floor: float) -> bool:
     for i in range(0, len(ids), 400):
         chunk = ids[i:i + 400]
         q = ",".join("?" * len(chunk))
-        for r in conn.execute(f"SELECT filtered_text FROM event_index WHERE event_id IN ({q})", tuple(chunk)):
+        for r in conn.execute(f"SELECT filtered_text, ts FROM event_index WHERE event_id IN ({q})", tuple(chunk)):
             have |= _gtoks(r["filtered_text"])
+            try:
+                have |= _date_tokens(r["ts"])
+            except (KeyError, IndexError):
+                pass
     return len(pt & have) / len(pt) >= floor
 
 
@@ -147,6 +171,9 @@ def apply_observation(conn, gi: GateInput, cfg) -> GateResult:
     for it in obs.items:
         _apply_item(conn, gi, cfg, st, it, res, now_dt, now)
 
+    if ns == "buddy" and not gi.upgrade:
+        _boundary_backstop(conn, gi, st, res, now)
+
     for tp in obs.tag_proposals:                                               # step 16 (proposals)
         tagstore.propose(conn, tp.tag, tp.parent, tp.description)
 
@@ -165,6 +192,42 @@ def apply_observation(conn, gi: GateInput, cfg) -> GateResult:
         conn.execute("INSERT OR REPLACE INTO kv(k, v) VALUES (?,?)",
                      (f"gist:{gi.stream_id}:{gi.to_seq}", obs.stream_gist.strip()[:300]))
     return res
+
+
+_BOUNDARY = re.compile(
+    r"\b(?:don'?t|do not|never|please don'?t)\s+(?:you\s+)?(?:bring|raise|mention|talk|ask|speak)\b[^.!?]{0,40}\b(?:up|about)\b"
+    r"|\bi (?:don'?t|do not) want to (?:talk|hear|discuss|speak)\b[^.!?]{0,30}\babout\b"
+    r"|\b(?:not ready|not comfortable)\b[^.!?]{0,20}\btalk(?:ing)? about\b", re.I)
+
+
+def _boundary_backstop(conn, gi: GateInput, st, res: GateResult, now: str) -> None:
+    """A user's explicit request not to raise a topic must never depend on a small model noticing it. Every such user message of the
+    slice that no stored item cites as a do-not-raise boundary gets a rule-made boundary item (the user's own words, trust S0)."""
+    ids = list(dict.fromkeys(gi.slice_map.values()))
+    if not ids:
+        return
+    q = ",".join("?" * len(ids))
+    rows = conn.execute(f"SELECT event_id, role, filtered_text FROM event_index WHERE event_id IN ({q}) AND role IN ('user','voice_user')",
+                        tuple(ids)).fetchall()
+    for r in rows:
+        txt = " ".join((r["filtered_text"] or "").split())
+        if not _BOUNDARY.search(txt):
+            continue
+        covered = conn.execute("SELECT 1 FROM memory m JOIN provenance p ON p.mem_id=m.mem_id WHERE p.event_id=? "
+                               "AND m.status IN ('active','tentative') AND (m.closure_status='do_not_raise' OR m.subtype='boundary')",
+                               (r["event_id"],)).fetchone()
+        if covered:
+            continue
+        text = f'The user asked not to bring this up unless they do: "{txt[:260]}"'
+        if conn.execute("SELECT 1 FROM memory WHERE namespace=? AND text_hash=? AND status IN ('active','tentative')",
+                        (st["namespace"], M.text_hash(text))).fetchone():
+            continue
+        mid = M.insert_item(conn, namespace=st["namespace"], type="personal", subtype="boundary", text=text, verbatim=txt[:400],
+                            importance=0.95, criticality=1.0, sensitivity="high", closure_status="do_not_raise", confidence=0.9,
+                            trust="S0", privacy=st["privacy"] if "privacy" in st.keys() else "private", stream_id=st["stream_id"],
+                            source_module=st["module"], extractor="rule:boundary", cues=[], run_id=gi.run_id, evidence=[r["event_id"]],
+                            entities=[], tag_names=[], recorded_at=now)
+        res.added.append(mid)
 
 
 def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: str) -> None:

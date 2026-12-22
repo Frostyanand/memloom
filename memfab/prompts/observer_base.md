@@ -42,7 +42,8 @@ RULES
   0.6-0.8 plan changes, lessons, procedures, important facts; 0.3-0.5 routine progress; below 0.3 do not write.
 - If you are not sure something is final, set "tentative": true.
 - about_user_life: true only for items about the user's own life, state, people, health, mood, plans or
-  commitments outside the current technical work.
+  commitments outside the current technical work. A personal plan or fact (moving house, an appointment, a trip) is
+  subtype life_event, user_fact or commitment, never user_priority.
 - Use tags only from <allowed_tags>. If none fits, add ONE proposal in tag_proposals with a parent tag.
 - Entities: name people, projects, modules, files, services, places explicitly; reuse names from
   <known_entities> exactly when they match.

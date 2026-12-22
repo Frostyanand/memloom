@@ -106,3 +106,36 @@ def test_an_erased_life_fact_is_not_re_bridged_from_another_namespace(h):
     r = _obs(h, "master", "ops/morning", "routine_run", t)
     assert r.bridged == []
     assert h.svc.db.query_one("SELECT COUNT(*) c FROM memory WHERE namespace='life' AND status IN ('active','tentative')")["c"] == 0
+
+
+@pytest.fixture
+def hg(tmp_path):
+    x = Http(tmp_path, env={"MEMFAB_OBSERVER__MIN_GROUNDING": "0.6"})
+    yield x
+    x.close()
+
+
+def _next_monday():
+    from datetime import date, timedelta
+    d = date.today() + timedelta(days=1)
+    while d.weekday() != 0:
+        d += timedelta(days=1)
+    return d
+
+
+def _stated(h, text):
+    from tests.buddy.test_bridge import observe, item
+    return observe(h, "master", "master", "master", "I have my chemistry exam on Monday and I'm really worried I'll blank out.",
+                   [item(type="event", subtype="emotional_event", text=text, emotion_label="anxiety", valence=-0.6, arousal=0.8)])
+
+
+def test_grounding_accepts_an_absolute_date_the_model_derived_from_the_event_time(hg):
+    d = _next_monday()
+    text = f"The user is worried about blanking out on their chemistry exam on Monday, {d.strftime('%B')} {d.day}, {d.year}."
+    r = _stated(hg, text)
+    assert r.added and not r.dropped, (r.added, r.dropped)
+
+
+def test_grounding_still_rejects_an_invented_date_and_invented_facts(hg):
+    r = _stated(hg, "The user is worried about blanking out on their chemistry exam on March 3, 1999 at the Hamburg campus.")
+    assert not r.added and r.dropped.get("ungrounded") == 1

@@ -132,6 +132,9 @@ class ObserverService:
         ids = meta.get("ids") or {}
         if not ids:
             return None
+        why = self._companion_noop(meta, ids, output)
+        if why:
+            return why
         ev = self.svc.db.query("SELECT event_id, role, filtered_text FROM event_index WHERE event_id IN (%s)" % ",".join("?" * len(ids)),
                                tuple(ids.values()))
         by_id = {r["event_id"]: r for r in ev}
@@ -146,6 +149,19 @@ class ObserverService:
         if covered * 2 < len(cues) or n_dec * 2 < len(cues):
             return f"incomplete: {n_dec} decision items, citing {covered} of {len(cues)} stated decisions"
         return None
+
+    def _companion_noop(self, meta: dict, ids: dict, output: dict) -> str | None:
+        """A companion slice with several substantive user messages that yields no item at all is almost always a miss by a small
+        model, not a quiet conversation: reject the first answer once so the retry (new seed, small temperature) looks again."""
+        st = self.svc.db.query_one("SELECT namespace FROM stream WHERE stream_id=?", (meta.get("stream_id"),))
+        if st is None or st["namespace"] != "buddy":
+            return None
+        if any(isinstance(it, dict) for it in (output.get("items") or [])):
+            return None
+        ev = self.svc.db.query("SELECT filtered_text FROM event_index WHERE event_id IN (%s) AND role IN ('user','voice_user')"
+                               % ",".join("?" * len(ids)), tuple(ids.values()))
+        n = sum(1 for r in ev if len((r["filtered_text"] or "").split()) >= 8)
+        return f"incomplete: companion slice with {n} substantive user messages produced no item" if n >= 3 else None
 
     def fail(self, job_id: str, error: str, *, gear: int, kind: str = "error") -> dict:
         if kind == "preempted":

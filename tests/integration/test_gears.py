@@ -296,7 +296,7 @@ def test_gear2_gpu_lease_priority_20_and_residency_verified(lv):
     chat = [r for r in ol.requests if r["path"].startswith("/api/chat")][0]["body"]
     assert "num_gpu" not in chat["options"] and chat["options"]["num_ctx"] == lv.svc.cfg.models.gear2_num_ctx
     row = lv.svc.db.query_one("SELECT extractor FROM memory")
-    assert row["extractor"] == "observer:qwen3.5:4b:p1.1"
+    assert row["extractor"] == "observer:qwen3.5:4b:p1.2"
     w.release(); assert core.released == ["L1"]
     ol.stop(); core.stop(); api.close()
 
@@ -317,7 +317,7 @@ def test_gear2_not_fully_on_gpu_falls_back_to_gear1(lv):
     assert 2 not in lv.svc.scheduler.state["gears"]                            # Gear 2 closed immediately
     out = w.run_once()                                                          # same job, now on the CPU
     assert out.state == "done"
-    assert lv.svc.db.query_one("SELECT extractor e FROM memory")["e"] == "observer:qwen3.5:2b:p1.1"
+    assert lv.svc.db.query_one("SELECT extractor e FROM memory")["e"] == "observer:qwen3.5:2b:p1.2"
     accs = [r["body"]["runtime_preference"] for r in core.requests if r["path"] == "/v1/runtime/acquire"]
     assert accs == ["gpu", "cpu_ram"]
     ol.stop(); core.stop(); api.close()
@@ -436,7 +436,7 @@ def test_gear3_end_to_end_payload_is_exactly_what_was_approved(lv):
     from memfab.sched.egress import payload_sha
     assert rec[0]["sha256"] == payload_sha(sent) and rec[0]["bytes"] > 100
     assert "memory module" not in json.dumps(rec)                              # the log holds hashes, never content
-    assert lv.svc.db.query_one("SELECT extractor e FROM memory")["e"] == "observer:cloud-memory_extract:p1.1"
+    assert lv.svc.db.query_one("SELECT extractor e FROM memory")["e"] == "observer:cloud-memory_extract:p1.2"
     assert core.requests == [] or all(r["path"] != "/v1/runtime/acquire" for r in core.requests)   # no Core lease for cloud
     router.stop(); ol.stop(); core.stop(); api.close()
 

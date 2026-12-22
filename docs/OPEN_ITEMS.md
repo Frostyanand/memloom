@@ -121,3 +121,17 @@ Still open:
   companion conversations, and a re-measure of voice latency (item 1).
 - Minor, tracked: BUG-15/16 (CLI tap restart, concurrent shell exit codes), BUG-18/19/21 (duplicate initial blocks, 4-char ids in merged
   recall, `ui.enabled` only checked at login).
+
+## 11. Real-model acceptance findings (2026-12-22)
+
+Fixed: derived calendar dates no longer fail the grounding floor; personal plans typed `user_priority` now bridge to `life`; explicit
+"don't bring it up" statements always produce a rule-made `boundary` item (`rule:boundary`); an empty answer for a substantive companion
+slice is retried once; observer prompt `p1.2`. See `docs/qa/QA_LOGBOOK.md` section 6.1 and `tests/buddy/test_companion_backstops.py`.
+
+Open (decide in the 7-day companion trial, case E1):
+- Extraction recall on companion conversations with `qwen3.5:4b` is 4-5 of 6 conversations (target 0.85); `qwen3.5:9b` gets 6 of 6 but does
+  not fit the 6 GB GPU beside the desktop. The nightly upgrade pass re-observes with Gear 2, which recovers part of the gap.
+- The 4B model labels everyday worries (exam, criticism at work) `high` sensitivity despite the prompt. Effect is cautious: the tact gate
+  withholds them unless the user raises the topic.
+- Word-overlap grounding cannot catch a wrong relation between grounded words ("the user is getting married" for "my cousin is getting
+  married"). The prompt now says so explicitly; only the human review (G1) can measure the remaining rate.

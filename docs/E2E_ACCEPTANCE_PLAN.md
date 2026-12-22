@@ -130,7 +130,7 @@ Run the real-model cases (needs Core and about 4.2 GB free VRAM; skips cleanly w
 | F1 (web text is S3, no memory), F3 (every client x 10 namespaces x read/write/erase/blocks), F4 (keys and PEM never on disk, also after restart) | same | PASS |
 | H3, H4 (RSS < 300 MB; ingest p95 2.6 ms, recall p95 6.5 ms, context p95 2.6 ms on loopback with the hash embedder) | same | PASS |
 | I1 (backup restore gives identical answers), I2 (rebuild recovers events, tasks, routines), I5 (5 stop/start cycles, no orphan process) | same | PASS |
-| A2, E2 (real observer model) | `tests/live/test_live_acceptance.py` | SCRIPTED, NOT RUN: Core refused the lease on 2026-12-22 (no free VRAM, 305 MB free RAM). Harness logic verified with a scripted model. Re-run when the GPU is free and read the printed items (G1 review) |
+| A2, E2 (real observer model) | `tests/live/test_live_acceptance.py` | PASS on 2026-12-22 with qwen3.5:4b after 5 fixes (see QA_LOGBOOK 6.1). E2 recall is 4-5 of 6 conversations on the 4B (9B: 6 of 6): below the 0.85 target, tracked as an open item for the E1 trial |
 | A2 variants, B1, B2, B4, C5, C6, D3, E1, E3, E6, E7, F2, G1-G4, H1, H2, I3, I4, J1 | none | NOT SCRIPTED: they need the owner (real conversations, a second Windows account, the click-through), real elapsed time (7-day trial, 72 h soak), another module's behaviour (Master app eviction, Core restart, audio-engine P0 lease, GPU contention) or downloaded datasets. Run them by hand and log each in `docs/qa/QA_LOGBOOK.md` |
 
 Findings while scripting (all were test or harness assumptions, none a product bug):
