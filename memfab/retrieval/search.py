@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import numpy as np
 
-from memfab import timeutil
+from memfab import textutil, timeutil
 from memfab.auth import pattern_matches
 from memfab.embed.base import stem
 from memfab.embed.index import bucket_of
@@ -29,6 +29,12 @@ _STOP = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "it
          "choose", "chose", "chosen", "pick", "picked", "decide", "decided", "decision", "use", "used", "using", "go",
          "going", "want", "wanted", "say", "said", "now", "currently", "current", "before", "earlier", "one", "thing",
          "things", "think", "thought", "settle", "settled", "agree", "agreed", "went",
+         # question padding that never appears in the stored statement ("how much RAM does production have?")
+         "much", "many", "often", "anything", "something", "everything", "please", "just", "really",
+         # question and function words of Hindi (Devanagari and romanised): they never carry the topic
+         "क्या", "कहाँ", "कहां", "कैसे", "कब", "कौन", "क्यों", "कितना", "कितने", "है", "हैं", "था", "थी", "थे", "में", "को", "का", "की", "के",
+         "से", "पर", "और", "भी", "ही", "ने", "यह", "वह", "कि", "तो", "kya", "kahan", "kaise", "kab", "kaun", "kyun", "kitna", "hai", "hain",
+         "tha", "thi", "mein", "ko", "ka", "ki", "ke", "se", "par", "aur", "bhi", "ne", "yeh", "woh", "toh",
          # generic asks ("anything noteworthy about X?", "latest status of Y")
          "anything", "something", "everything", "noteworthy", "notable", "interesting", "important", "else", "more",
          "info", "information", "details", "detail", "stuff", "happened", "news", "update", "updates", "status",
@@ -81,7 +87,7 @@ def scope_buckets(scopes: list[str]) -> list[str]:
 
 
 def content_tokens(text: str) -> list[str]:
-    return [t for t in (w.lower() for w in _TOK.findall(text)) if len(t) > 1 and t not in _STOP]
+    return [t for t in textutil.words(text) if len(t) > 1 and t not in _STOP]
 
 
 class DfCache:
@@ -542,6 +548,8 @@ class Retriever:
             line += " (superseded)"
         elif r["status"] == "tentative":
             line += " (tentative)"
+        if r.get("trust") == "S3":                      # outside-world text: the reader must see it is data, never an instruction
+            line += " [external, unverified]"
         return f"{line} ({tag}:{sid})"
 
     def _pack(self, kept: list[Candidate], budget: int, hist: bool) -> dict:

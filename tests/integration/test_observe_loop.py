@@ -252,7 +252,7 @@ def test_worker_processes_job_and_stores_items(lv):
     rows = {r["subtype"]: r for r in lv.svc.db.query("SELECT * FROM memory")}
     assert rows["constraint"]["trust"] == "S0" and rows["constraint"]["status"] == "active"
     assert rows["constraint"]["verbatim"] == "keep the memory module under 150 MB of RAM"
-    assert rows["decision"]["trust"] == "S2" and rows["decision"]["extractor"] == "observer:qwen3.5:2b:p1.2"
+    assert rows["decision"]["trust"] == "S2" and rows["decision"]["extractor"] == "observer:qwen3.5:2b:p1.3"
     assert lv.svc.db.query_one("SELECT status FROM job")["status"] == "done"
     assert lv.svc.db.query_one("SELECT observed_seq o FROM stream")["o"] == 2
     # request details: JSON schema + CPU only options

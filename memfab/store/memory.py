@@ -7,7 +7,7 @@ import re
 import sqlite3
 import unicodedata
 
-from memfab import ids, timeutil
+from memfab import ids, textutil, timeutil
 from memfab.store import retention, tags as tagstore
 
 TRUST_RANK = {"S0": 0, "S1": 1, "S2": 2, "S3": 3}
@@ -32,7 +32,7 @@ def norm_text(s: str) -> str:
 
 def norm_loose(s: str) -> str:
     """Normalization for slot/predicate/object comparison: alphanumerics only."""
-    return re.sub(r"[^a-z0-9]+", " ", norm_text(s)).strip()
+    return " ".join(textutil.words(norm_text(s), underscore=False))
 
 
 def text_hash(s: str) -> str:

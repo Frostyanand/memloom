@@ -135,3 +135,13 @@ Open (decide in the 7-day companion trial, case E1):
   withholds them unless the user raises the topic.
 - Word-overlap grounding cannot catch a wrong relation between grounded words ("the user is getting married" for "my cousin is getting
   married"). The prompt now says so explicitly; only the human review (G1) can measure the remaining rate.
+
+## 12. Adversarial sweep leftovers (2026-12-22)
+- The 4B model still misses some dev facts in a long mixed session (a "never commit .env" rule, a reversal's final value) in 1 of 3 runs. The
+  nightly upgrade pass and the 9B at Gear 2 recover them; a deterministic extractor for explicit "never/always/must" user rules is the next candidate.
+- Word-overlap grounding cannot catch a wrong relation between grounded words (see section 11); the live checks only cover the cases listed in QA_LOGBOOK 7.
+- The quote-based grounding for non-English chats trusts that the quote occurs in the chat; a model that quotes a real line and attaches an invented
+  summary passes. Only G1 human review measures that rate.
+- `rule:loss` and `rule:boundary` store the user's own words in English or Hinglish only where the regex has words for it; other languages rely on the model.
+- A scheduler tick can log "Cannot operate on a closed database" during test teardown (the tick thread outlives `Http.close`); harmless, but the
+  stop order in `Service.close` should join the tick before closing the DB.

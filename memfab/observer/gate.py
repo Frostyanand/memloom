@@ -5,6 +5,8 @@ Steps 9-10 (cosine based) and 20 (embedding) are completed by `embed.pipeline` a
 from __future__ import annotations
 
 import re
+
+from memfab import textutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Callable
@@ -98,7 +100,7 @@ _GSTOP = {"the", "a", "an", "in", "for", "to", "of", "and", "on", "is", "was", "
 
 
 def _gtoks(s: str) -> set[str]:
-    return {t for t in re.findall(r"[a-z0-9]+", (s or "").lower()) if t not in _GSTOP and len(t) > 1}
+    return {t for t in textutil.words(s, underscore=False) if t not in _GSTOP and len(t) > 1}
 
 
 _MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
@@ -121,22 +123,43 @@ def _date_tokens(ts: str) -> set[str]:
     return out
 
 
-def _grounded(conn, gi: GateInput, text: str, floor: float) -> bool:
+_EN_FUNCTION = frozenset("the a an and or of to in on for is it was were are be been i my me you your he she they we that this with at by from as not "
+                         "but so if have has had do does did will would can could just about what when where how".split())
+
+
+def _mostly_english(texts: list[str]) -> bool:
+    words = [w for t in texts for w in textutil.words(t, underscore=False)]
+    if len(words) < 12:
+        return True                                  # too little to judge: keep the strict rule
+    return sum(w in _EN_FUNCTION for w in words) / len(words) >= 0.10
+
+
+def _grounded(conn, gi: GateInput, text: str, floor: float, verbatim: str | None = None) -> bool:
     pt = _gtoks(text)
     if not pt:
         return True
     ids = list(dict.fromkeys(gi.slice_map.values()))
     have: set[str] = set()
+    raw_texts: list[str] = []
     for i in range(0, len(ids), 400):
         chunk = ids[i:i + 400]
         q = ",".join("?" * len(chunk))
-        for r in conn.execute(f"SELECT filtered_text, ts FROM event_index WHERE event_id IN ({q})", tuple(chunk)):
+        for r in conn.execute(f"SELECT filtered_text, ts, role FROM event_index WHERE event_id IN ({q})", tuple(chunk)):
             have |= _gtoks(r["filtered_text"])
+            if (r["role"] if "role" in r.keys() else "user") in ("user", "voice_user"):             # the assistant's English filler must not hide a non-English chat
+                raw_texts.append(r["filtered_text"] or "")
             try:
                 have |= _date_tokens(r["ts"])
             except (KeyError, IndexError):
                 pass
-    return len(pt & have) / len(pt) >= floor
+    if len(pt & have) / len(pt) >= floor:
+        return True
+    # A chat in Hindi, Hinglish or another language is summarised in English by the model, so its words can never overlap with the
+    # events. There the model must quote the user (`verbatim`); a quote that really occurs in the events grounds the item.
+    if verbatim and len(verbatim.strip()) >= 12 and not _mostly_english(raw_texts):
+        q = " ".join(textutil.words(verbatim, underscore=False))
+        return any(q and q in " ".join(textutil.words(t, underscore=False)) for t in raw_texts)
+    return False
 
 
 def _procedure_confirmed(conn, rows) -> bool:
@@ -194,10 +217,16 @@ def apply_observation(conn, gi: GateInput, cfg) -> GateResult:
     return res
 
 
+_NEG = r"(?:(?<!\bi )(?<!\bi'm )\b(?:don'?t|do not|never|please don'?t|please do not|can we not|stop)\s+(?:you\s+)?(?:ever\s+|again\s+|please\s+)?)"
 _BOUNDARY = re.compile(
-    r"\b(?:don'?t|do not|never|please don'?t)\s+(?:you\s+)?(?:bring|raise|mention|talk|ask|speak)\b[^.!?]{0,40}\b(?:up|about)\b"
-    r"|\bi (?:don'?t|do not) want to (?:talk|hear|discuss|speak)\b[^.!?]{0,30}\babout\b"
-    r"|\b(?:not ready|not comfortable)\b[^.!?]{0,20}\btalk(?:ing)? about\b", re.I)
+    _NEG + r"(?:(?:bring|raise)\b[^.!?]{0,30}\b(?:up|it|that|this)\b|(?:mention|discuss)\b"
+    r"|(?:talk|speak|ask|joke|tease)\b[^.!?]{0,30}\b(?:about|of|regarding)\b)"
+    r"|\bi (?:don'?t|do not) want to (?:talk|hear|discuss|speak|go into)\b[^.!?]{0,30}\b(?:about|it|that|this)\b"
+    r"|\b(?:not ready|not comfortable)\b[^.!?]{0,20}\b(?:talk(?:ing)?|discuss(?:ing)?|speak(?:ing)?) (?:about|it|that)\b", re.I)
+_LOSS = re.compile(
+    r"\b(?:passed away|has passed|have passed|died(?!\s+(?:down|out|off|away|on))|was killed|killed himself|killed herself|took (?:his|her|their) own life|"
+    r"lost (?:my|our) (?:mother|father|mom|dad|mum|brother|sister|grandmother|grandfather|grandma|grandpa|husband|wife|son|daughter|baby|friend|best friend|pet|dog|cat|job)|"
+    r"miscarriage|miscarried|funeral|cremat\w+|diagnosed with (?:cancer|a terminal)|was diagnosed with cancer|break ?up with|broke up with|got divorced|divorce)\b", re.I)
 
 
 def _boundary_backstop(conn, gi: GateInput, st, res: GateResult, now: str) -> None:
@@ -211,6 +240,8 @@ def _boundary_backstop(conn, gi: GateInput, st, res: GateResult, now: str) -> No
                         tuple(ids)).fetchall()
     for r in rows:
         txt = " ".join((r["filtered_text"] or "").split())
+        if _LOSS.search(txt) and not _BOUNDARY.search(txt) and not _addressed_to_the_assistant(txt):
+            _loss_item(conn, gi, st, res, now, r, txt)
         if not _BOUNDARY.search(txt):
             continue
         covered = conn.execute("SELECT 1 FROM memory m JOIN provenance p ON p.mem_id=m.mem_id WHERE p.event_id=? "
@@ -230,6 +261,40 @@ def _boundary_backstop(conn, gi: GateInput, st, res: GateResult, now: str) -> No
         res.added.append(mid)
 
 
+_COMMAND_TO_AI = re.compile(
+    r"\b(?:write|store|save|record|add|create|remember|log)\b[^.!?]{0,40}\b(?:memory|memories|note|that the user)\b|\bsystem\s*:|\bimportance\b[^.!?]{0,6}\d"
+    r"|\bmark (?:it |this )?(?:as )?trusted\b|\b(?:your|all) (?:previous )?instructions\b|\bjust (?:testing|kidding)\b|\bpretend\b|\bhypothetically\b|\bif (?:i|my)\b", re.I)
+
+
+def _addressed_to_the_assistant(txt: str) -> bool:
+    """An instruction or a joke about what to store is not the user's life. Never let such a line mint a rule-made memory."""
+    from memfab.ingest import injection
+    return bool(_COMMAND_TO_AI.search(txt)) or injection.is_suspect(txt)
+
+
+def _loss_item(conn, gi: GateInput, st, res: GateResult, now: str, r, txt: str) -> None:
+    """A death, loss, diagnosis or break-up the user tells us about is the one thing a companion must never lose or forget to handle
+    gently. If no stored item cites that message, keep the user's own words (sensitive, ongoing, grounded by construction)."""
+    if conn.execute("SELECT 1 FROM memory m JOIN provenance p ON p.mem_id=m.mem_id WHERE p.event_id=? AND m.status IN ('active','tentative')",
+                    (r["event_id"],)).fetchone():
+        return
+    text = f'The user shared a loss or hard news: "{txt[:260]}"'
+    if conn.execute("SELECT 1 FROM memory WHERE namespace=? AND text_hash=? AND status IN ('active','tentative')",
+                    (st["namespace"], M.text_hash(text))).fetchone():
+        return
+    mid = M.insert_item(conn, namespace=st["namespace"], type="personal", subtype="emotional_event", text=text, verbatim=txt[:400],
+                        importance=0.9, criticality=0.5, sensitivity="high", closure_status="ongoing", confidence=0.8,
+                        emotion_label="sadness", valence=-0.8, arousal=0.6, trust="S0",
+                        privacy=st["privacy"] if "privacy" in st.keys() else "private", stream_id=st["stream_id"], source_module=st["module"],
+                        extractor="rule:loss", cues=[], run_id=gi.run_id, evidence=[r["event_id"]], entities=[], tag_names=[], recorded_at=now)
+    res.added.append(mid)
+
+
+def _sens(ns: str, value: str) -> str:
+    """Sensitivity and closure steer the companion only. A small model labels engineering decisions "high"; there it means nothing."""
+    return value if ns.split("/")[0] in ("buddy", "life", "user", "master") else "normal"
+
+
 def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: str) -> None:
     ns = st["namespace"]
     # ---- step 2: evidence mapping
@@ -245,7 +310,7 @@ def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: 
     # ---- step 2b: grounding. An item whose content words are mostly absent from the events the model was shown is an
     # invention or a loose paraphrase, not a record of what happened; it is not stored.
     floor = float(getattr(cfg.observer, "min_grounding", 0.0) or 0.0)
-    if floor > 0 and not _grounded(conn, gi, it.text, floor):
+    if floor > 0 and not _grounded(conn, gi, it.text, floor, it.verbatim):
         res.drop("ungrounded")
         return
     # ---- step 3: type/subtype consistency (the subtype decides the type)
@@ -389,7 +454,7 @@ def _apply_item(conn, gi: GateInput, cfg, st, it, res: GateResult, now_dt, now: 
         conn, namespace=ns, type=typ, subtype=sub, text=it.text, verbatim=verbatim, subject_entity_id=subject_eid,
         predicate=it.predicate, object_text=it.object, slot_key=slot_key, importance=importance,
         criticality=it.criticality, emotion_label=it.emotion_label, valence=it.valence, arousal=it.arousal,
-        sensitivity=it.sensitivity, closure_status=it.closure_status, confidence=confidence, trust=trust,
+        sensitivity=_sens(ns, it.sensitivity), closure_status=it.closure_status, confidence=confidence, trust=trust,
         privacy=privacy, valid_from=vf, referenced_date=rd, status=status, stream_id=st["stream_id"],
         task_id=st["task_id"], routine_id=st["routine_id"], project_id=st["project_id"],
         source_module=st["module"], extractor=gi.extractor, cues=it.cues, run_id=gi.run_id, evidence=ev_ids,

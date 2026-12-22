@@ -9,7 +9,7 @@ import threading
 
 import numpy as np
 
-from memfab import timeutil
+from memfab import textutil, timeutil
 from memfab.embed.base import Embedder, doc_text
 from memfab.embed.index import SqliteVecIndex, bucket_of
 from memfab.store import memory as M
@@ -23,7 +23,7 @@ _FILL = frozenset("a an the and or of to in on for is it was were are be been wi
 
 
 def _content(text: str) -> set[str]:
-    return {w for w in _WORD.findall((text or "").lower()) if w not in _FILL and len(w) > 1}
+    return {w for w in textutil.words(text) if w not in _FILL and len(w) > 1}
 
 
 def restates(dup: str, canon: str) -> bool:

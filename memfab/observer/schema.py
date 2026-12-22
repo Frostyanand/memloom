@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-PROMPT_VERSION = "p1.2"
+PROMPT_VERSION = "p1.3"
 
 TYPES = ("fact", "event", "procedure", "plan", "personal")
 SUBTYPES = ("decision", "constraint", "preference", "user_priority", "system_fact", "world_fact", "user_fact",

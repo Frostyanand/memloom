@@ -10,6 +10,8 @@ import json
 import logging
 import math
 import re
+
+from memfab import textutil
 import zlib
 from functools import lru_cache
 from pathlib import Path
@@ -82,7 +84,7 @@ class HashEmbedder(Embedder):
 
     def _vec(self, text: str) -> np.ndarray:
         v = np.zeros(self.dim, dtype=np.float32)
-        words = _TOK.findall((text or "").lower())
+        words = textutil.words(text)
         stems = [stem(w) for w in words]
         counts: dict[str, float] = {}
 

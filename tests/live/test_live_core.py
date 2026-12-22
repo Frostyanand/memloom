@@ -133,7 +133,7 @@ def test_real_observe_job_on_the_gpu_extracts_facts_and_releases(gpu, live_svc):
         text = " ".join(i["text"] for i in items).lower()
         assert len(items) >= 2
         assert "11442" in text or "sqlite" in text or "150" in text
-        assert all(i["extractor"] == f"observer:{GEAR2_MODEL}:p1.2" for i in items)
+        assert all(i["extractor"] == f"observer:{GEAR2_MODEL}:p1.3" for i in items)
     finally:
         w.release()
         api.close()

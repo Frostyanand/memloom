@@ -18,6 +18,7 @@ PATTERNS: list[tuple[str, re.Pattern, int]] = [
     ("bearer", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]{20,}=*"), 0),
     ("generic_assignment",
      re.compile(r"(?i)\b(api[_-]?key|secret|token|passw(?:or)?d|pwd)\b\s*[:=]\s*[\"']?([^\s\"']{8,})"), 2),
+    ("url_credentials", re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,15}://[^\s/:@]{1,64}:([^\s/@]{3,})@"), 1),
     ("conn_string_password", re.compile(r"(?i)(password|pwd)=([^;\s]{4,})"), 2),
 ]
 
