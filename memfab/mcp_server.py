@@ -92,9 +92,11 @@ def build_server(client_id: str) -> FastMCP:
     @mcp.tool()
     def mem_remember(namespace: str, subtype: str, text: str, verbatim: str | None = None, importance: float = 0.8,
                      tags: list[str] | None = None, origin: str | None = None) -> dict:
-        """Store a fact/decision/preference explicitly. subtype: decision|constraint|preference|user_priority|
-        system_fact|world_fact|user_fact|lesson|procedure|goal|commitment|... text must stand alone (8-400 chars).
-        Set origin="user" ONLY when the user themselves asked you to remember it (it is then stored as S0)."""
+        """Store a fact/decision/preference explicitly. Valid namespaces: life (user facts, location, bio),
+        user/prefs (preferences), master (assistant/session facts), dev/<project>, ops/<routine>, agent/<module>,
+        buddy (vault-only). Valid subtypes: decision|constraint|preference|user_priority|system_fact|world_fact|
+        user_fact|lesson|procedure|goal|commitment. text must stand alone (8-400 chars). Set origin="user" ONLY
+        when the user themselves asked you to remember it (stored as S0)."""
         body = dict(namespace=namespace, subtype=subtype, text=text, verbatim=verbatim, importance=importance,
                     tags=tags, origin=origin)
         return be.call("POST", "/v1/memories", {k: v for k, v in body.items() if v is not None})
@@ -105,9 +107,13 @@ def build_server(client_id: str) -> FastMCP:
         return be.call("POST", f"/v1/memories/{id}/correct", {k: v for k, v in dict(new_text=new_text, reason=reason).items() if v is not None})
 
     @mcp.tool()
-    def mem_feedback(used: list[str] | None = None, mentioned: list[str] | None = None, intent: str = "recall") -> dict:
-        """Report which recalled memory ids you actually used (improves ranking over time)."""
-        return be.call("POST", "/v1/feedback", {"used": used or [], "mentioned": mentioned or [], "intent": intent})
+    def mem_feedback(used: list[str] | None = None, mentioned: list[str] | None = None, intent: str = "recall",
+                     session_id: str | None = None) -> dict:
+        """Report which recalled memory ids you actually used (improves ranking over time). Companion chats pass session_id."""
+        body = {"used": used or [], "mentioned": mentioned or [], "intent": intent}
+        if session_id:
+            body["session_id"] = session_id
+        return be.call("POST", "/v1/feedback", body)
 
     @mcp.tool()
     def mem_buddy_turn_context(text: str, session_id: str | None = None, budget: int | None = None) -> dict:
@@ -154,6 +160,13 @@ def build_server(client_id: str) -> FastMCP:
         """Hand a task to another module: builds a resume packet it can fetch with GET /v1/handoffs/{id}."""
         return be.call("POST", f"/v1/tasks/{task_id}/handoff", {"to_module": to_module, "from_module": client_id,
                                                                 **({"note": note} if note else {})})
+
+    @mcp.tool()
+    def mem_routine_create(routine_id: str, title: str | None = None, schedule: str | None = None,
+                           global_instructions: str | None = None) -> dict:
+        """Register a routine once (routine_id is a lowercase slug). Idempotent: calling again updates the given fields."""
+        body = dict(routine_id=routine_id, title=title, schedule=schedule, global_instructions=global_instructions)
+        return be.call("POST", "/v1/routines", {k: v for k, v in body.items() if v is not None})
 
     @mcp.tool()
     def mem_routine_start(routine_id: str) -> dict:

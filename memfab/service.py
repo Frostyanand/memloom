@@ -817,7 +817,7 @@ class MemoryService:
                     continue
                 try:
                     body = json.loads(line)
-                    self.ingest.ingest(client, body)
+                    self.log_events(client, body)        # routes buddy/vault lines to the vault, enforces scopes
                     n += 1
                 except ApiError as e:
                     if e.status in (404, 403, 409, 400):  # permanent: drop the line, keep going

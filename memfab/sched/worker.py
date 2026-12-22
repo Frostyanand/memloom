@@ -161,19 +161,21 @@ class Worker:
         pid = (self.lease or {}).get("worker_pid")
         return [int(pid)] if pid else []
 
-    def _ensure_lease(self, gear: int) -> None:
+    def _ensure_lease(self, gear: int, model: str | None = None) -> None:
         """Gear 1: CPU lease (priority 15). Gear 2: GPU lease (priority 20), verified 100 % resident. Gear 3: none."""
         if gear >= 3:
             self.release()
             if self.cloud is None:
                 self.cloud = self.cloud_factory(self._egress_guard)
             return
-        if self.lease is not None and self.lease_gear == gear:
+        want = model or (self.cfg.models.observer_gear2 if gear == 2 else self.cfg.models.observer_gear1)
+        if self.lease is not None and self.lease_gear == gear and getattr(self, "lease_model", want) == want:
             return
         self.release()
         c = self.cfg
+        self.lease_model = want
         if gear == 2:
-            self.lease = self.runtime.acquire(c.models.observer_gear2, priority=c.core.lease_priority_gear2,
+            self.lease = self.runtime.acquire(want, priority=c.core.lease_priority_gear2,
                                               num_ctx=c.models.gear2_num_ctx, cpu_only=False,
                                               ram_est_mb=1000, vram_est_mb=c.gear2.model_vram_mb, preload=True,
                                               full_gpu_only=c.gear2.require_full_gpu,
@@ -199,7 +201,7 @@ class Worker:
             pct = pre.get("gpu_pct")
         if pct is not None:
             return float(pct) >= 100.0
-        model = self.cfg.models.observer_gear2
+        model = getattr(self, "lease_model", None) or self.cfg.models.observer_gear2
         try:
             self.llm.load(model)
             return self.llm.resident_on_gpu(model)
@@ -262,7 +264,7 @@ class Worker:
         self.last_work = self.now()
         gear = work["gear"]
         try:
-            self._ensure_lease(gear)
+            self._ensure_lease(gear, work.get("model") if gear == 2 else None)
             if gear == 2 and not self._gpu_resident():
                 self.release()
                 self._gear2_unavailable("model not 100% on GPU", 1800)

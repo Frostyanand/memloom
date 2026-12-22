@@ -364,6 +364,14 @@ def _bridge_eligible(cfg, st, it, sub: str, trust: str) -> bool:
 
 
 def _bridge(conn, cfg, st, mem_id, it, typ, sub, importance, trust, ev_ids, confidence, gi, now, res) -> None:
+    h = M.text_hash(it.text)
+    if conn.execute("SELECT 1 FROM tombstone WHERE namespace='life' AND rejected_hash=?", (h,)).fetchone():
+        return                                   # the owner corrected or erased this statement in life: never re-bridge it
+    dup = conn.execute("SELECT mem_id FROM memory WHERE namespace='life' AND text_hash=? AND status IN ('active','tentative') "
+                       "LIMIT 1", (h,)).fetchone()
+    if dup:
+        M.reinforce(conn, dup["mem_id"], ev_ids)  # same fact said again from another namespace: one copy, more evidence
+        return
     pairs = []
     for e in it.entities:
         eid = M.resolve_entity(conn, "life", e.name, e.kind, privacy="personal")

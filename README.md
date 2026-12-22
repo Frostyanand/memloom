@@ -4,7 +4,7 @@
 
 **Local-first, sleep-consolidated long-term memory engine for AI agents, coding assistants, and companions.**
 
-Lossless capture · Hybrid FTS + vector + entity recall · Deterministic task ledgers · 14-job nightly consolidation · Encrypted SQLCipher vault · True cascade erase · 19 MCP tools · 9-tab Owner UI
+Lossless capture · Hybrid FTS + vector + entity recall · Deterministic task ledgers · 14-job nightly consolidation · Encrypted SQLCipher vault · True cascade erase · 20 MCP tools · 9-tab Owner UI
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MCP Tools](https://img.shields.io/badge/MCP-19%20tools-6E56CF)](docs/API.md)
@@ -202,7 +202,7 @@ Nine loopback-only pages protected by single-use 60 s login codes, `HttpOnly` + 
 
 | Doc | Contents |
 |---|---|
-| [`docs/API.md`](docs/API.md) | Complete HTTP API reference (98 routes) & 19 MCP tools |
+| [`docs/API.md`](docs/API.md) | Complete HTTP API reference (98 routes) & 20 MCP tools |
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Operations, backups, restore, sleep & troubleshooting |
 | [`docs/UI_GUIDE.md`](docs/UI_GUIDE.md) | Guide to all 9 Owner UI tabs & controls |
 | [`docs/MODULE_ONBOARDING.md`](docs/MODULE_ONBOARDING.md) | Plugging a new module or agent into MemLoom |

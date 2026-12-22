@@ -236,7 +236,7 @@ copy in `life` (needs the `life!share` scope).
 | Erase | `memfab/erase.py` |
 | UI backend + pages | `memfab/api/ui.py`, `ui_control.py`, `memfab/ui/` |
 | Markdown views | `memfab/views/` |
-| MCP server (19 tools) | `memfab/mcp_server.py`, `MCP_SERVER.bat` |
+| MCP server (20 tools) | `memfab/mcp_server.py`, `MCP_SERVER.bat` |
 | Client libraries | `clients/python/memfab_client`, `clients/csharp/MemFabClient.cs`, `clients/typescript/`, Claude Code hook |
 | CLI | `memfab serve|migrate|setup|backup|rebuild|sleep|sim|doctor|client|vault|views|eval|ui-code|audit|tap` |
 | Evaluation | `evals/` (runner, phase4, phase5, phase6, life simulator, real-model harness) |

@@ -134,6 +134,7 @@ Status codes: 400 invalid_request, 401 unauthorized, 403 scope_denied, 404 not_f
 * **mem_task_update** - Apply task ops: set_task_status, set_current_step, add_plan_step, complete_plan_step, drop_plan_step,
 * **mem_checkpoint** - Call before long operations or at milestones: snapshots the ledger and returns the resume packet.
 * **mem_handoff** - Hand a task to another module: builds a resume packet it can fetch with GET /v1/handoffs/{id}.
+* **mem_routine_create** - Register a routine once (routine_id is a lowercase slug). Idempotent: calling again updates the given fields.
 * **mem_routine_start** - Start a routine run: returns {stream_id, packet} with instructions, cursor, carry-over and last run.
 * **mem_routine_finish** - Finish a routine run. cursor (opaque JSON) and carry_over are stored exactly and returned next run.
 * **mem_status** - Memory-fabric health: ok, version, backlog, worker and gear availability.

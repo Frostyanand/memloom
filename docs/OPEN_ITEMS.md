@@ -3,7 +3,10 @@
 Everything here is known, measured or deliberately deferred. Nothing in this file is hidden in a test or a log. Each item says
 what is open, why, what it would take, and how to re-check it. Last updated at the end of Phase 5.
 
-## 1. Voice latency while a memory job runs on the GPU (Phase 4, NFR-08) - OPEN
+## 1. Voice latency while a memory job runs on the GPU (Phase 4, NFR-08) - PARTLY CLOSED, RE-MEASURE
+
+- **Update 2026-12-22:** Core now serves `GET /v1/services?probe=0` (about 27 ms p95) and the worker/Core client polls it (`2555a46`), which removes the
+  slow-poll cause. The audio engine still takes no P0 lease. **Not yet re-measured**: run a speech request while a Gear-2 job runs and expect <= +5 %.
 
 - **Measured:** a speech request takes 3.0-3.25 s alone and about 5.4 s when a memory observer job holds the GPU (+66-80 %).
   The target was +5 %.
@@ -41,7 +44,10 @@ what is open, why, what it would take, and how to re-check it. Last updated at t
 - **To close:** a hand review of ~50 extracted items from real sessions (cli-bridge tap) once the real database has some.
   The real database currently holds 0 memory items.
 
-## 5. Dev-kit proxy - PARTLY OPEN
+## 5. Dev-kit proxy - CLOSED (2026-12-22)
+
+- **Update:** block-aligned tool masking and the optional session-start memory context are committed in the dev-kit (`5cd79bd`, `86059b9`).
+  The text below is the historical status.
 
 - Works end to end (real proxy test, committed and pushed to `Frostyanand/Portable-Agentic-Dev-Kit`, commit `e628085`).
 - **Not done:** block-aligned masking of the tool-call history, and session start/end packets from the dev kit.
@@ -98,3 +104,20 @@ what is open, why, what it would take, and how to re-check it. Last updated at t
   LoCoMo with `--model` reader and negative controls; place datasets in `evals/public/data/` to run real benchmark scores.
 - **7.3 72-hour soak & 7.4 real routines/browser tasks:** pending live module integrations (Master, audio-engine, routines).
 - **7.5 Docs — DONE:** `API.md` regenerated (98 paths, 19 MCP tools), `RUNBOOK.md`, `UI_GUIDE.md`, and updated `MODULE_ONBOARDING.md`.
+
+## 10. Post-integration audit (2026-12-22)
+
+Fixed in this pass (tests in `tests/integration/test_audit_fixes.py`, `app/scripts/memory-client-unit.mjs`):
+- Spool drain now goes through the router (buddy lines land in the vault, out-of-scope lines are dropped) - BUG-11.
+- A Gear-2 lease uses the model of the job (`sleep_gear2` vs `observer_gear2`) and re-acquires when it changes - BUG-12.
+- `rebuild --from-raw` carries tasks, task items, handoffs, routines, the erase logs and the vault file - BUG-13.
+- The life bridge drops statements tombstoned in `life` and reinforces an existing identical copy instead of adding another - BUG-14.
+- Buddy feedback now reports only the memories the reply actually drew on; closing a chat closes its stream.
+- Master can create, start and finish routines (`memory.routine_*`); the MCP server has 20 tools; `mem_feedback` accepts `session_id`.
+
+Still open:
+- No real routine runner exists in the repo yet: nothing calls `routine_start/finish` automatically. Master can do it on request.
+- 72-hour soak, public benchmark datasets (LongMemEval-S, LoCoMo), the owner acceptance sign-off, the buddy observer on real
+  companion conversations, and a re-measure of voice latency (item 1).
+- Minor, tracked: BUG-15/16 (CLI tap restart, concurrent shell exit codes), BUG-18/19/21 (duplicate initial blocks, 4-char ids in merged
+  recall, `ui.enabled` only checked at login).

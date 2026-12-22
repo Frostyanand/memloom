@@ -45,6 +45,9 @@ def rebuild_from_raw(src_ws: Path, dest_ws: Path, cfg, *, module_dir: Path, llm=
         shutil.copytree(src_ws / "clients", dest_ws / "clients")
     if (src_ws / "keys").exists():
         shutil.copytree(src_ws / "keys", dest_ws / "keys")
+    for name in ("erase.log.jsonl", "erase.vault.log.jsonl", "vault.db", "config.toml"):
+        if (src_ws / name).is_file():
+            shutil.copy2(src_ws / name, dest_ws / name)
     p = pathsmod.resolve(module_dir=module_dir, env={}, workspace_override=str(dest_ws))
     svc = MemoryService(p, cfg)
     stats: dict = {}
@@ -61,6 +64,9 @@ def rebuild_from_raw(src_ws: Path, dest_ws: Path, cfg, *, module_dir: Path, llm=
             out["block_history"] = _copy_rows(src, conn, "block_history",
                                               "block_id IN (SELECT block_id FROM block WHERE " + KEEP_BLOCK_SQL + ")")
             out["tombstone"] = _copy_rows(src, conn, "tombstone")
+            # authoritative rows created through the API, not derivable from events (plan 23.6)
+            for t in ("task", "task_item", "task_op_log", "handoff", "routine"):
+                out[t] = _copy_rows(src, conn, t)
             return out
 
         stats["carried"] = svc.db.write(_seed)

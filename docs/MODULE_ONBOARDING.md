@@ -42,7 +42,7 @@ Buddy (companion) loop:
 | Python | `clients/python/memfab_client` | stdlib only; `log()` is non-blocking, batches 50 events / 100 ms, 3 retries, then spools |
 | C# (.NET 4.x csc) | `clients/csharp/MemFabClient.cs` | single file, `System.Web.Extensions`; compiled and exercised in `tests/e2e/test_csharp_client.py` |
 | TypeScript | `clients/typescript/` | ESM/TS client; verified against a live server |
-| MCP | `MCP_SERVER.bat --client <id>` | 19 tools (`mem_open_stream`, `mem_log_event`, `mem_get_context`, `mem_recall`, buddy/vault tools, ...) |
+| MCP | `MCP_SERVER.bat --client <id>` | 20 tools (`mem_open_stream`, `mem_log_event`, `mem_get_context`, `mem_recall`, buddy/vault tools, ...) |
 
 Owner operations (erase, backup restore, vault recovery) are documented in `docs/RUNBOOK.md` and `docs/UI_GUIDE.md`.
 
